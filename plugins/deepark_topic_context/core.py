@@ -2,7 +2,6 @@
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 import json
-import math
 
 
 @dataclass
@@ -16,6 +15,36 @@ class Message:
     relation: str = "unknown"
 
 
+class ProbeSchedule:
+    """One bounded ledger for this plugin instance, independent of chat memory."""
+
+    def __init__(self):
+        self.calls = deque()
+
+    @staticmethod
+    def available(times, now, hourly_limit):
+        if len(times) >= hourly_limit:
+            return False
+        # A bucket holds three calls. Each call beyond that burst needs one
+        # refill period since the start of *every* suffix of recent calls.
+        period = 3600 / hourly_limit
+        return all(now - at >= (count - 2) * period
+                   for count, at in enumerate(reversed(times), 1) if count >= 3)
+
+    def reserve(self, scope, now, interval=10, hourly_limit=60):
+        while self.calls and now - self.calls[0][0] >= 3600:
+            self.calls.popleft()
+        group = [at for at, key in self.calls if key == scope]
+        if group and now - group[-1] < interval:
+            return False
+        if not self.available(group, now, hourly_limit):
+            return False
+        if not self.available([at for at, _ in self.calls], now, 120):
+            return False
+        self.calls.append((now, scope))
+        return True
+
+
 class TopicState:
     def __init__(self, now, max_messages=96):
         self.messages = deque(maxlen=max_messages)
@@ -25,13 +54,18 @@ class TopicState:
         self.last_seen = now
         self.last_main = now
         self.idle_until = now+90
-        self.last_probe = -math.inf
-        self.probes = deque()
+        self.epoch = 0
         self.revision = 0
 
     def observe(self, mid, sender, text, now, addressed=False):
         if not mid or not text.strip() or any(m.id == mid for m in self.messages):
             return False
+        if self.topic and now > self.idle_until:
+            self.epoch += 1
+            self.topic = ""
+            self.candidate = ""
+            self.votes.clear()
+            self.messages.clear()
         self.messages.append(Message(str(mid), str(sender), text[:1000], now, addressed))
         self.last_seen = now
         self.revision += 1
@@ -58,15 +92,6 @@ class TopicState:
         return {"main_topic": self.topic, "candidate_topic": self.candidate,
                 "recent_context": [{"id": m.id, "text": m.text, "topic": m.topic} for m in list(self.messages)[-16:] if m.relation != "unknown"],
                 "messages": [{"id": m.id, "sender": m.sender, "text": m.text} for m in self.pending()]}
-
-    def reserve_probe(self, now, interval=10, hourly_limit=60):
-        while self.probes and now-self.probes[0] >= 3600:
-            self.probes.popleft()
-        if not self.pending() or now-self.last_probe < interval or len(self.probes) >= hourly_limit:
-            return False
-        self.last_probe = now
-        self.probes.append(now)
-        return True
 
     def apply(self, raw, ids, now):
         """Validate whole response before applying any classification; never trust IDs."""
@@ -124,7 +149,7 @@ class TopicState:
     def context(self, now, addressed_id=None, reserve_chars=0):
         metrics = self.metrics(now)
         active = bool(self.topic) and now <= self.idle_until
-        metrics["estimated_remaining_seconds"] = max(0,round(self.idle_until-now))
+        metrics["estimated_remaining_seconds"] = max(0,round(self.idle_until-now)) if active else 0
         main = [m for m in self.messages if active and m.topic == self.topic and m.relation == "main"]
         # Asides remain available; current explicit request gets a separate priority lane.
         other = [m for m in self.messages if m not in main and now-m.at<=180][-4:]

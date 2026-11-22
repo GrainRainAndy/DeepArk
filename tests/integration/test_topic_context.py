@@ -1,6 +1,5 @@
 """Real SDK models, fake event transport/provider; never connect to QQ or models."""
 import asyncio
-from collections import deque
 import json
 import time
 import types
@@ -9,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 from astrbot.api.provider import ProviderRequest, LLMResponse
 from astrbot.core.message.components import Plain, At
 from plugins.deepark_topic_context.main import DeeparkTopicContext
-from plugins.deepark_topic_context.core import TopicStore
+from plugins.deepark_topic_context.core import ProbeSchedule, TopicStore
 from plugins.deepark_companion.main import DeeparkCompanion
 
 
@@ -19,7 +18,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.bot=DeeparkTopicContext.__new__(DeeparkTopicContext)
         self.bot.config={'enabled':True,'allowed_sessions':[self.scope],'classifier_provider_id':'fake'}
         self.bot.store=TopicStore(); self.bot.inflight=set()
-        self.bot.global_probes=deque(); self.bot.semaphore=asyncio.Semaphore(2)
+        self.bot.probes=ProbeSchedule(); self.bot.semaphore=asyncio.Semaphore(2)
         self.native={'platform_settings':{'id_whitelist':['42']},'plugin_set':['*']}
         self.prefs={}
         async def classify(**kw):
@@ -106,8 +105,11 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         e=self.event(); await self.bot.observe(e); await self.bot.observe(e)
         await self.bot.observe(self.event('2'))
         self.assertEqual(self.provider.await_count,1)
-        self.bot.global_probes=deque([time.monotonic()]*120)
-        s=self.bot.store.sessions[self.scope]; s.last_probe=-1000000
+        # Additional scopes share the same three-call burst.
+        now = time.monotonic()
+        self.assertTrue(self.bot.probes.reserve("other1",now))
+        self.assertTrue(self.bot.probes.reserve("other2",now))
+        self.bot.store.forget(self.scope)
         await self.bot.observe(self.event('3'))
         self.assertEqual(self.provider.await_count,1)
 
@@ -187,3 +189,31 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(req.system_prompt.count('unique synthetic bot answer'),1)
         self.assertEqual(req.system_prompt.count('TOPIC_DATA_JSON'),1)
         self.assertTrue(e.get_extra('enable_streaming') is False)
+
+    async def test_old_classification_cannot_relabel_new_epoch(self):
+        state = self.bot.store.get(self.scope, 0)
+        state.observe("seed", "u", "seed", 0)
+        state.apply('{"messages":[{"id":"seed","topic":"A","relation":"main"}]}', ["seed"], 0)
+        state.observe("same", "u", "old", 1)
+        async def late(**kwargs):
+            state.observe("new", "v", "new round", state.idle_until+1)
+            state.observe("same", "u", "reused id", state.last_seen+1)
+            return LLMResponse(role="assistant", completion_text='{"messages":[{"id":"same","topic":"A","relation":"main"}]}')
+        self.provider.side_effect = late
+        await self.bot.classify(self.event(),state)
+        self.provider.assert_awaited_once()
+        self.assertEqual(state.topic, "")
+        self.assertEqual(state.messages[-1].relation, "unknown")
+
+    async def test_addressed_request_after_expiry_with_no_budget(self):
+        self.bot.config["probes_per_hour"] = 1
+        await self.bot.observe(self.event())
+        self.bot.store.sessions[self.scope].idle_until = time.monotonic()-1
+        e = self.event("2", "Which tea?", addressed=True)
+        await self.bot.observe(e)
+        req = ProviderRequest(system_prompt="persona")
+        await self.bot.inject(e,req)
+        data = json.loads(req.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
+        self.assertEqual(data["main_topic"], "")
+        self.assertEqual([(m["text"],m["relation"]) for m in data["messages"]], [("Which tea?", "addressed")])
+        self.assertEqual(self.provider.await_count, 1)

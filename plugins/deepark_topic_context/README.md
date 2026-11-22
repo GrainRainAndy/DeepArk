@@ -25,8 +25,12 @@ The cache has a configurable LRU bound (default 64, hard maximum 256 sessions) a
 lazy expiry after 30 idle minutes. Nothing is persisted; restart loses this cache.
 
 Classifier calls use an explicitly configured provider, at most once per 10 seconds
-per group by default, 60/hour per group and a hard global 120/hour. At most two
-calls run concurrently; each has a 5-second timeout. Failures do not force a switch.
+per group by default, 60/hour per group and a hard global 120/hour. Calls may start back-to-back across different groups within a burst of three.
+Group and global budgets both refill steadily (defaults: one call per 60 and
+30 seconds respectively) and enforce their rolling hourly caps. The group gap
+still applies within a burst. On expiry the next message starts a fresh topic
+epoch, retaining call history. Old classifier responses are discarded. Two
+calls can run concurrently; each has a 5-second timeout. Failures do not force a switch.
 No classifier calls occur with default settings. Enabled real use can incur model
 costs; this delivery only tests a fake provider. Semantic accuracy needs separately
 agreed model evaluation; fake-provider tests verify mechanics, not model accuracy.

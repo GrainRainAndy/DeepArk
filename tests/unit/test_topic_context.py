@@ -1,6 +1,6 @@
 import json
 import unittest
-from plugins.deepark_topic_context.core import TopicState, TopicStore
+from plugins.deepark_topic_context.core import ProbeSchedule, TopicState, TopicStore
 
 class TopicTests(unittest.TestCase):
     def add(self,s,i,topic="game",relation="main",user="a",at=None,text=None):
@@ -76,15 +76,64 @@ class TopicTests(unittest.TestCase):
         self.assertEqual(a.context(1000)["main_topic"],"")
 
     def test_probe_limits(self):
-        s=TopicState(0); s.observe("1","a","hello",0)
-        self.assertTrue(s.reserve_probe(0,hourly_limit=1))
-        self.assertFalse(s.reserve_probe(20,hourly_limit=1))
-        self.assertTrue(s.reserve_probe(3600,hourly_limit=1))
+        budget = ProbeSchedule()
+        self.assertTrue(budget.reserve("a", 0, hourly_limit=1))
+        self.assertFalse(budget.reserve("a", 3599, hourly_limit=1))
+        self.assertTrue(budget.reserve("a", 3600, hourly_limit=1))
+
+    def test_single_busy_group_detects_switches_through_two_hours(self):
+        budget = ProbeSchedule()
+        state = TopicState(0)
+        calls = []
+        switches = {660: "tea", 1800: "music", 3300: "dinner"}
+        expected = "game"
+        for now in range(0, 7201, 10):
+            expected = switches.get(now, expected)
+            state.observe(str(now), str(now % 3), expected, now)
+            if budget.reserve("a", now):
+                calls.append(now)
+                rows = [{"id": m.id, "topic": m.text, "relation": "main"}
+                        for m in state.pending()]
+                state.apply(json.dumps({"messages": rows}), [m["id"] for m in rows], now)
+            if now-120 in switches:
+                self.assertEqual(state.topic, expected)
+        self.assertEqual(calls[:3], [0, 10, 20])
+        self.assertLessEqual(max(b-a for a,b in zip(calls,calls[1:])), 180)
+        for end in calls:
+            self.assertLessEqual(sum(end-3600 < t <= end for t in calls), 60)
+
+    def test_global_pacing_and_capacity_across_groups(self):
+        budget = ProbeSchedule()
+        calls = []
+        for now in range(7200):
+            if budget.reserve(str(now % 7), now):
+                calls.append(now)
+        self.assertEqual(calls[:4], [0, 1, 2, 30])
+        self.assertLessEqual(max(b-a for a,b in zip(calls,calls[1:])), 90)
+        for end in calls:
+            self.assertLessEqual(sum(end-3600 < t <= end for t in calls), 120)
 
     def test_sparse_candidate_does_not_accumulate(self):
         s=TopicState(0); self.add(s,0)
-        for i in range(1,6): self.add(s,i,"food","candidate",at=i*150,user=str(i%2))
+        for i in range(1,6):
+            self.add(s,2*i-1,at=i*150-75)
+            self.add(s,2*i,"food","candidate",at=i*150,user=str(i%2))
         self.assertEqual(s.topic,"game")
+
+    def test_first_message_after_expiry_starts_fresh(self):
+        state = TopicState(0)
+        self.add(state, 0)
+        self.add(state, 1, "tea", "candidate")
+        now = state.idle_until + 1
+        state.observe("noise", "a", "ha", now)
+        payload = state.payload()
+        self.assertEqual((payload["main_topic"],payload["candidate_topic"],payload["recent_context"]), ("","",[]))
+        row = {"id": "noise", "topic": "", "relation": "noise"}
+        state.apply(json.dumps({"messages":[row]}), ["noise"], now)
+        self.assertEqual(state.topic, "")
+        self.add(state, 2, "music", at=now+1)
+        self.assertEqual(state.context(now+1)["main_topic"], "music")
+        self.assertEqual({m.id for m in state.messages}, {"noise", "2"})
 
     def test_long_aside_gets_reserved_context(self):
         s=TopicState(0)
