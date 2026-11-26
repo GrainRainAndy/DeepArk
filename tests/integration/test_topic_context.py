@@ -113,6 +113,20 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         await self.bot.observe(self.event('3'))
         self.assertEqual(self.provider.await_count,1)
 
+    async def test_busy_provider_keeps_waiting_group_priority_without_charging_it(self):
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            for group in ("a", "b", "c"):
+                self.assertTrue(self.bot.probes.reserve(group, 0))
+            async with self.bot.semaphore, self.bot.semaphore:
+                await self.bot.observe(self.event())
+                self.provider.assert_not_awaited()
+        self.assertFalse(self.bot.probes.reserve("newer", 30))
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 30.1
+            await self.bot.observe(self.event("2"))
+        self.provider.assert_awaited_once()
+
     async def test_forgetting_command_purges_topic(self):
         await self.bot.observe(self.event())
         await self.bot.observe(self.event('2','/deepark 忘记 全部'))
@@ -189,6 +203,28 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(req.system_prompt.count('unique synthetic bot answer'),1)
         self.assertEqual(req.system_prompt.count('TOPIC_DATA_JSON'),1)
         self.assertTrue(e.get_extra('enable_streaming') is False)
+
+    async def test_topic_request_respects_companion_history_permission(self):
+        from unittest.mock import Mock
+        companion = DeeparkCompanion.__new__(DeeparkCompanion)
+        companion.context = self.bot.context
+        companion.store = Mock()
+        companion.store.history.return_value = [{"subject": "@bot", "text": "old bot marker"}]
+        for enabled in (False, True):
+            with self.subTest(companion_enabled=enabled):
+                companion.config = {"enabled": enabled}
+                if enabled:
+                    self.prefs["session_plugin_config"] = {self.scope: {"disabled_plugins": ["deepark_companion"]}}
+                event = self.event(str(enabled), "current side question", addressed=True)
+                await self.bot.observe(event)
+                request = ProviderRequest(system_prompt="persona", contexts=[])
+                await companion.inject(event, request)
+                await self.bot.inject(event, request)
+                data = json.loads(request.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
+                self.assertEqual(data["recent_bot_messages"], [])
+                self.assertTrue(any(m["text"] == "current side question" and m["relation"] == "addressed"
+                                    for m in data["messages"]))
+                companion.store.history.assert_not_called()
 
     async def test_old_classification_cannot_relabel_new_epoch(self):
         state = self.bot.store.get(self.scope, 0)

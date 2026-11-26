@@ -10,7 +10,9 @@ Only validated responses for observed message IDs can update state. Topic labels
 are model hypotheses, not facts. New topics normally require 3 supporting messages
 from at least 2 people, or 4 from one person, within a 120-second evidence window
 and at least 60% of the last 6 classifications. Busy main discussions require one
-additional supporting message. A single explicit mention does not switch topics.
+additional supporting message. A candidate label expires when its last supporting
+vote leaves either window. The message can still be used as an aside or an explicit
+request while it remains in context. A single explicit mention does not switch topics.
 
 Main-topic participant count and message rate determine a heuristic idle tolerance
 (90-900 seconds), context text budget (1200-6000 characters), and aside allocation.
@@ -28,7 +30,11 @@ Classifier calls use an explicitly configured provider, at most once per 10 seco
 per group by default, 60/hour per group and a hard global 120/hour. Calls may start back-to-back across different groups within a burst of three.
 Group and global budgets both refill steadily (defaults: one call per 60 and
 30 seconds respectively) and enforce their rolling hourly caps. The group gap
-still applies within a burst. On expiry the next message starts a fresh topic
+still applies within a burst. Groups eligible for their own budget share global
+slots in order of first waiting request. A later arrival may use spare capacity
+when enough slots remain for everyone ahead of it. Two minutes without eligible demand releases a group's place.
+Waiting does not start background requests or consume a call. On expiry of the
+main topic the next message starts a fresh topic
 epoch, retaining call history. Old classifier responses are discarded. Two
 calls can run concurrently; each has a 5-second timeout. Failures do not force a switch.
 No classifier calls occur with default settings. Enabled real use can incur model
@@ -43,6 +49,7 @@ classifier provider ID. AstrBot native group whitelist, provider, session and pl
 permissions must also allow access. Direct @/wake status is captured before
 companion turns an unsolicited message into a wake event.
 
+The bridge shares recent bot replies only after companion authorizes the group.
 The optional companion bridge supplies dynamic context to participation decisions
 and removes duplicate companion human-history injection when a topic snapshot is
 available. Without the new plugin, without an established topic, or on bridge

@@ -20,6 +20,8 @@ class ProbeSchedule:
 
     def __init__(self):
         self.calls = deque()
+        # Insertion order is first eligible demand; retries only refresh last_seen.
+        self.waiting = {}
 
     @staticmethod
     def available(times, now, hourly_limit):
@@ -31,16 +33,31 @@ class ProbeSchedule:
         return all(now - at >= (count - 2) * period
                    for count, at in enumerate(reversed(times), 1) if count >= 3)
 
-    def reserve(self, scope, now, interval=10, hourly_limit=60):
-        while self.calls and now - self.calls[0][0] >= 3600:
+    def reserve(self, scope, now, interval=10, hourly_limit=60, *, slot_available=True):
+        while self.calls and self.calls[0][0] <= now - 3600:
             self.calls.popleft()
         group = [at for at, key in self.calls if key == scope]
         if group and now - group[-1] < interval:
             return False
         if not self.available(group, now, hourly_limit):
             return False
-        if not self.available([at for at, _ in self.calls], now, 120):
+        # A silent group loses its place after two minutes. Retain only session
+        # identifiers and timestamps, bounded by the plugin's hard session limit.
+        self.waiting = {key: seen for key, seen in self.waiting.items() if now-seen <= 120}
+        if scope not in self.waiting and len(self.waiting) >= 256:
             return False
+        self.waiting[scope] = now
+        if not slot_available:
+            return False
+        ahead = list(self.waiting).index(scope)
+        # Reserve one available slot for each earlier waiter. Spare burst slots
+        # can be used immediately, even if the oldest group has gone quiet.
+        if ahead >= 3:
+            return False
+        reserved = [at for at, _ in self.calls] + [now] * ahead
+        if not self.available(reserved, now, 120):
+            return False
+        del self.waiting[scope]
         self.calls.append((now, scope))
         return True
 
@@ -49,7 +66,6 @@ class TopicState:
     def __init__(self, now, max_messages=96):
         self.messages = deque(maxlen=max_messages)
         self.topic = ""
-        self.candidate = ""
         self.votes = deque(maxlen=6)
         self.last_seen = now
         self.last_main = now
@@ -63,7 +79,6 @@ class TopicState:
         if self.topic and now > self.idle_until:
             self.epoch += 1
             self.topic = ""
-            self.candidate = ""
             self.votes.clear()
             self.messages.clear()
         self.messages.append(Message(str(mid), str(sender), text[:1000], now, addressed))
@@ -88,8 +103,15 @@ class TopicState:
         for m in pending[:-8]: m.relation = "aside"
         return pending[-8:]
 
-    def payload(self):
-        return {"main_topic": self.topic, "candidate_topic": self.candidate,
+    def recent_votes(self, now):
+        return [vote for vote in self.votes if now-vote[2] <= 120]
+
+    def candidate_at(self, now):
+        return next((topic for topic, _, _ in reversed(self.recent_votes(now))
+                     if topic and topic != self.topic), "")
+
+    def payload(self, now=None):
+        return {"main_topic": self.topic, "candidate_topic": self.candidate_at(self.last_seen if now is None else now),
                 "recent_context": [{"id": m.id, "text": m.text, "topic": m.topic} for m in list(self.messages)[-16:] if m.relation != "unknown"],
                 "messages": [{"id": m.id, "sender": m.sender, "text": m.text} for m in self.pending()]}
 
@@ -129,14 +151,13 @@ class TopicState:
             # Votes belong to distinct observed messages; replay cannot add evidence.
             self.votes.append((topic if relation in ("main","candidate") else "",m.sender,m.at))
             if relation == "candidate":
-                self.candidate = topic
-                recent = [v for v in self.votes if m.at-v[2] <= 120]
+                recent = self.recent_votes(m.at)
                 support = [v for v in recent if v[0] == topic]
                 activity = self.metrics(m.at)
                 required = 3 + int(activity["participants"]>=4 or activity["messages_per_minute"]>=12)
                 enough = len(support)>=required and len({v[1] for v in support})>=2 or len(support)>=required+1
                 if enough and len(support)/max(1,len(recent))>=.6:
-                    self.topic, self.candidate = topic, ""
+                    self.topic = topic
                     self.last_main = m.at
                     for old in self.messages:
                         if old.topic == topic and old.relation == "candidate": old.relation="main"
@@ -149,6 +170,7 @@ class TopicState:
     def context(self, now, addressed_id=None, reserve_chars=0):
         metrics = self.metrics(now)
         active = bool(self.topic) and now <= self.idle_until
+        candidate = self.candidate_at(now) if active else ""
         metrics["estimated_remaining_seconds"] = max(0,round(self.idle_until-now)) if active else 0
         main = [m for m in self.messages if active and m.topic == self.topic and m.relation == "main"]
         # Asides remain available; current explicit request gets a separate priority lane.
@@ -171,12 +193,17 @@ class TopicState:
             if m is None or any(x["id"]==m.id for x in selected): continue
             text = m.text[:max(0,min(limit,cap-used))]
             if not text: break
+            relation = m.relation
+            if m is focus:
+                relation = "addressed"
+            elif (relation == "candidate" and m.topic != candidate) or (relation == "main" and m.topic != self.topic):
+                relation = "aside"
             selected.append({"id":m.id,"sender":m.sender,"text":text,
-                             "relation":"addressed" if m is focus else ("aside" if m.relation=="main" and m.topic!=self.topic else m.relation),
+                             "relation":relation,
                              "topic":m.topic,"at":m.at})
             used += len(text)
         selected.sort(key=lambda x:x["at"])
-        return {"main_topic":self.topic if active else "", "candidate_topic":self.candidate if active else "",
+        return {"main_topic":self.topic if active else "", "candidate_topic":candidate,
                 "metrics":metrics,"messages":selected,"addressed_id":addressed_id}
 
 

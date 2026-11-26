@@ -76,13 +76,14 @@ class DeeparkTopicContext(Star):
         now=time.monotonic()
         epoch = state.epoch
         key = (scope, state, epoch)
-        if not pid or key in self.inflight or self.semaphore.locked() or not state.pending():
+        if not pid or key in self.inflight or not state.pending():
             return
         if not self.probes.reserve(scope, now,
                                    bounded(self.config,"probe_interval_seconds",10,5,120),
-                                   bounded(self.config,"probes_per_hour",60,1,120)):
+                                   bounded(self.config,"probes_per_hour",60,1,120),
+                                   slot_available=not self.semaphore.locked()):
             return
-        payload=state.payload()
+        payload=state.payload(now)
         ids=[x["id"] for x in payload["messages"]]
         if not ids:return
         self.inflight.add(key)

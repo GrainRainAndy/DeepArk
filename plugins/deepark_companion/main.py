@@ -318,9 +318,6 @@ class DeeparkCompanion(Star):
     async def inject(self, event: AstrMessageEvent, req: ProviderRequest):
         await self.inject_public_profile(event,req)
         topic = await self.topic_snapshot(event)
-        if topic:
-            bots = [m for m in self.store.history(event.unified_msg_origin,time.time()) if m['subject']=='@bot'][-2:]
-            event.set_extra('deepark_topic_bot_context', (req, [{'subject':'@bot','text':m['text'][:300]} for m in bots]))
         if event.get_group_id() and (event.get_extra('deepark_followup',False) or event.get_extra('deepark_interject',False)):
             if not self.participation_still_valid(event):
                 event.stop_event()
@@ -344,6 +341,9 @@ class DeeparkCompanion(Star):
                 if tool.name not in allowed:req.func_tool.remove_tool(tool.name)
         if not event.get_group_id() or not await self.allowed(event.unified_msg_origin,event.get_group_id()):return
         scope,user=event.unified_msg_origin,str(event.get_sender_id())
+        if topic:
+            bots = [m for m in self.store.history(scope,time.time()) if m['subject']=='@bot'][-2:]
+            event.set_extra('deepark_topic_bot_context', (req, [{'subject':'@bot','text':m['text'][:300]} for m in bots]))
         if self.config.get('memory_backend')=='livingmemory':
             req.system_prompt+=self.news_context()
             event.set_extra('deepark_generation',self.store.generation(scope,user))

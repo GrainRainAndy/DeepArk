@@ -108,10 +108,63 @@ class TopicTests(unittest.TestCase):
         for now in range(7200):
             if budget.reserve(str(now % 7), now):
                 calls.append(now)
-        self.assertEqual(calls[:4], [0, 1, 2, 30])
-        self.assertLessEqual(max(b-a for a,b in zip(calls,calls[1:])), 90)
+        self.assertEqual(calls[:3], [0, 1, 2])
+        # The first refill belongs to the oldest waiter on its next event.
+        self.assertEqual(calls[3], 31)
+        # At hourly rollover the chosen group may need one more 7-second arrival cycle.
+        self.assertLessEqual(max(b-a for a,b in zip(calls,calls[1:])), 90 + 7)
         for end in calls:
             self.assertLessEqual(sum(end-3600 < t <= end for t in calls), 120)
+
+    def test_simultaneously_active_groups_each_receive_regular_probes(self):
+        budget = ProbeSchedule()
+        calls = {group: [] for group in "abc"}
+        for second in range(0, 7200, 10):
+            for offset, group in enumerate(calls):
+                now = second + offset / 10
+                if budget.reserve(group, now):
+                    calls[group].append(now)
+        for times in calls.values():
+            gaps = [b-a for a,b in zip([0, *times], [*times, 7200])]
+            self.assertLessEqual(max(gaps), 180)
+        all_calls = sorted(t for times in calls.values() for t in times)
+        for end in all_calls:
+            self.assertLessEqual(sum(end-3600 < t <= end for t in all_calls), 120)
+
+    def test_idle_waiter_releases_priority(self):
+        budget = ProbeSchedule()
+        for group in "abc":
+            self.assertTrue(budget.reserve(group, 0))
+        self.assertFalse(budget.reserve("quiet", 1))
+        self.assertFalse(budget.reserve("active", 30))
+        self.assertTrue(budget.reserve("quiet", 30.1))
+        self.assertTrue(budget.reserve("active", 60))
+        for group in ("gone1", "gone2", "gone3"):
+            self.assertFalse(budget.reserve(group, 61))
+        self.assertTrue(budget.reserve("active", 200))
+
+    def test_candidate_needs_a_live_vote_in_both_outputs(self):
+        state = TopicState(0)
+        self.add(state, 0)
+        self.add(state, 1, "tea", "candidate", text="synthetic tea aside")
+        self.assertEqual(state.context(121)["candidate_topic"], "tea")
+        self.assertEqual(state.context(122)["candidate_topic"], "")
+        state.observe("pending", "b", "synthetic follow-up", 122)
+        self.assertEqual(state.payload()["candidate_topic"], "")
+        aside = next(m for m in state.context(122)["messages"] if m["id"] == "1")
+        self.assertEqual(aside["relation"], "aside")
+        focus = state.context(122, "1")
+        self.assertTrue(any(m["text"] == "synthetic tea aside" and m["relation"] == "addressed"
+                            for m in focus["messages"]))
+
+    def test_candidate_disappears_when_votes_roll_over(self):
+        state = TopicState(0)
+        self.add(state, 0)
+        self.add(state, 1, "tea", "candidate")
+        for i in range(2, 8):
+            self.add(state, i)
+        self.assertEqual(state.context(7)["candidate_topic"], "")
+        self.assertEqual(state.payload()["candidate_topic"], "")
 
     def test_sparse_candidate_does_not_accumulate(self):
         s=TopicState(0); self.add(s,0)
