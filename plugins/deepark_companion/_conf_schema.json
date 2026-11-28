@@ -41,13 +41,13 @@
   },
   "bot_quiet_seconds": {
     "type": "int",
-    "description": "机器人发言后最短安静秒数，至少60",
-    "default": 180
+    "description": "机器人发言后主动参与的最短安静秒数，至少15；不限制直接@和接话",
+    "default": 15
   },
   "unsolicited_gap_seconds": {
     "type": "int",
-    "description": "主动尝试最短间隔秒数，至少60",
-    "default": 600
+    "description": "两次主动参与预留机会的最短间隔秒数，至少30；失败尝试也计入",
+    "default": 30
   },
   "idle_gap_seconds": {
     "type": "int",

@@ -17,6 +17,20 @@ def noon():
 
 
 class CoreTests(unittest.TestCase):
+    def test_interjection_uses_15_second_quiet_and_30_second_attempt_gap(self):
+        self.s.policy={'bot_quiet_seconds':15,'unsolicited_gap_seconds':30}
+        now=noon()
+        self.s.observe('g','u','first','聊聊干员',now-1)
+        self.s.record_bot('g','我投阿米娅一票',now)
+        self.assertFalse(self.s.reserve('g','interject',now+14,check_only=True))
+        self.assertTrue(self.s.reserve('g','interject',now+15))
+        self.s.record_bot('g','新的看法',now+17)
+        self.assertFalse(self.s.reserve('g','interject',now+44,check_only=True))
+        self.assertTrue(self.s.reserve('g','interject',now+45,check_only=True))
+        self.s.record_bot('g','回答一次提问',now+40)
+        self.assertFalse(self.s.reserve('g','interject',now+54,check_only=True))
+        self.assertTrue(self.s.reserve('g','interject',now+55,check_only=True))
+
     def test_followup_bypasses_unsolicited_cooldown_but_has_burst_limit(self):
         now=noon()
         self.s.observe('g','u','x','聊聊干员',now-1)
