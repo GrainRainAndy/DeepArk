@@ -202,10 +202,12 @@ class DeeparkCompanion(Star):
         await self.maybe_participate(event)
 
     async def participation_decision(self,scope,history,allowed,hints=None):
-        payload={'allowed_actions':allowed+['skip'],'recent_messages':history[-8:],'hints':hints or {}}
+        payload=social.decision_payload(history,allowed,hints)
         try:
             raw=await asyncio.wait_for(self.generate(scope,json.dumps(payload,ensure_ascii=False),social.PROMPT,700,provider_id=self.config.get('decision_provider_id','deepark-decision')),timeout=15)
-            return social.choose(raw,allowed)
+            action,detail=social.evaluate(raw,allowed)
+            logger.info("deepark participation decision: allowed=%s detail=%s",allowed,detail)
+            return action
         except Exception as exc:
             logger.warning('deepark participation skipped: %s',type(exc).__name__)
             return 'skip'
@@ -241,7 +243,7 @@ class DeeparkCompanion(Star):
             history=self.store.history(scope,time.time())
             if not history or any(x['subject']=='@bot' and x['at']>snapshot for x in history):return False
             snapshot=history[-1]['at']
-            action=await self.participation_decision(scope,history,actions,{'current_sender':str(event.get_sender_id()),'reply_to_bot':bool(replies) and not directed_elsewhere,'directed_elsewhere':directed_elsewhere,'bot_named':bool(re.search(r'(?i)(?<![a-z0-9_])deepark(?![a-z0-9_])',text))})
+            action=await self.participation_decision(scope,history,actions,{'current_sender':str(event.get_sender_id()),'current_text':text,'reply_to_bot':bool(replies) and not directed_elsewhere,'directed_elsewhere':directed_elsewhere,'bot_named':bool(re.search(r'(?i)(?<![a-z0-9_])deepark(?![a-z0-9_])',text))})
             if action=='skip':
                 logger.info('deepark participation skip: agent_declined')
                 return False
