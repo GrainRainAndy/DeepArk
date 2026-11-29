@@ -12,7 +12,9 @@ from at least 2 people, or 4 from one person, within a 120-second evidence windo
 and at least 60% of the last 6 classifications. Busy main discussions require one
 additional supporting message. A candidate label expires when its last supporting
 vote leaves either window. The message can still be used as an aside or an explicit
-request while it remains in context. A single explicit mention does not switch topics.
+request while it remains in context. Only current supporting votes enter the
+new main thread when a switch is confirmed. A single explicit mention does not
+switch topics.
 
 Main-topic participant count and message rate determine a heuristic idle tolerance
 (90-900 seconds), context text budget (1200-6000 characters), and aside allocation.
@@ -20,8 +22,10 @@ These are bounded heuristics, not statistically calibrated duration predictions.
 Short asides remain in a reserved part of the context; explicit requests get first
 priority. Matching an earlier aside to the main discussion is the classifier's job.
 
+The topic cache applies the companion sensitive-text rules before accepting a message.
 Per-message input is capped at 1000 characters; at most 96 messages per session,
-8 pending messages per classifier call, 16 recent classified context messages.
+8 pending messages per classifier call from the evidence window, and 16 recent
+classified context messages.
 Overflow pending messages become asides rather than being replayed as old switches.
 The cache has a configurable LRU bound (default 64, hard maximum 256 sessions) and
 lazy expiry after 30 idle minutes. Nothing is persisted; restart loses this cache.
@@ -32,11 +36,14 @@ Group and global budgets both refill steadily (defaults: one call per 60 and
 30 seconds respectively) and enforce their rolling hourly caps. The group gap
 still applies within a burst. Groups eligible for their own budget share global
 slots in order of first waiting request. A later arrival may use spare capacity
-when enough slots remain for everyone ahead of it. Two minutes without eligible demand releases a group's place.
-Waiting does not start background requests or consume a call. On expiry of the
-main topic the next message starts a fresh topic
-epoch, retaining call history. Old classifier responses are discarded. Two
-calls can run concurrently; each has a 5-second timeout. Failures do not force a switch.
+when earlier waiters have had no eligible demand for 15 seconds. A group can
+return to its previous place within two minutes. When recent pending messages
+can support a switch (at least two pending, or one with a live candidate),
+the plugin retries after a short delay. Retries check permission again and obey
+the same provider concurrency and quota limits. On expiry of the main topic,
+the next message starts a fresh topic epoch and retains call history. Results from
+older epochs are discarded. Two calls can run concurrently, each with a five-second
+timeout.
 No classifier calls occur with default settings. Enabled real use can incur model
 costs; this delivery only tests a fake provider. Semantic accuracy needs separately
 agreed model evaluation; fake-provider tests verify mechanics, not model accuracy.
@@ -60,9 +67,9 @@ plugin does not claim to bound the entire model request or all plugins' memory.
 
 The final prompt adapts the response to the topic while preserving persona and
 sender identity. It requests silence for unrelated unsolicited interruptions;
-final language-model behavior is not a deterministic guarantee. This plugin does
-not autonomously send messages or start a scheduler. Existing companion decides
-when to participate. It honors `/deepark 忘记...` and `/lmem...` by clearing its
+final language-model behavior is not a deterministic guarantee. Companion owns
+send and participation decisions. Delayed classification
+updates the cache for future replies. It honors `/deepark 忘记...` and `/lmem...` by clearing its
 transient group cache; this does not delete another plugin's memory.
 
 ## Offline acceptance

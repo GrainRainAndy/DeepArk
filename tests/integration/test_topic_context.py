@@ -19,6 +19,8 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.bot=DeeparkTopicContext.__new__(DeeparkTopicContext)
         self.bot.config={'enabled':True,'allowed_sessions':[self.scope],'classifier_provider_id':'fake'}
         self.bot.store=TopicStore(); self.bot.inflight=set()
+        self.bot.deferred = {}
+        self.addAsyncCleanup(self.bot.terminate)
         self.bot.probes=ProbeSchedule(); self.bot.semaphore=asyncio.Semaphore(2)
         self.native={'platform_settings':{'id_whitelist':['42']},'plugin_set':['*']}
         self.prefs={}
@@ -52,6 +54,90 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         second=ProviderRequest(system_prompt='persona')
         await self.bot.inject(e,second)
         self.assertIn('TOPIC_DATA_JSON',second.system_prompt)
+
+    async def test_sensitive_text_stays_out_of_classification_and_later_replies(self):
+        from plugins.deepark_companion.core import SENSITIVE as companion_filter, safe_text
+        from plugins.deepark_topic_context.core import SENSITIVE as topic_filter
+
+        self.assertEqual(topic_filter.pattern, companion_filter.pattern)
+        self.assertEqual(topic_filter.flags, companion_filter.flags)
+
+        for text in ("api_key: synthetic-only", "密码：模拟文本", "x" * 1001 + " Bearer synthetic-only-token"):
+            self.assertIsNone(safe_text(text))
+            await self.bot.observe(self.event(text[:20], text))
+        self.provider.assert_not_awaited()
+        event = self.event("ordinary", "synthetic game question", addressed=True)
+        await self.bot.observe(event)
+        self.provider.assert_awaited_once()
+        payload = json.loads(self.provider.await_args.kwargs["prompt"])
+        self.assertEqual([m["id"] for m in payload["messages"]], ["ordinary"])
+        req = ProviderRequest(system_prompt="persona")
+        await self.bot.inject(event, req)
+        data = json.loads(req.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
+        self.assertEqual([m["id"] for m in data["messages"]], ["ordinary"])
+
+    async def test_classifies_throttled_burst_without_another_event(self):
+        async def generate(**kwargs):
+            rows = json.loads(kwargs["prompt"])["messages"]
+            return LLMResponse(role="assistant", completion_text=json.dumps({
+                "messages": [
+                    {"id": m["id"], "topic": m["text"], "relation": "main"}
+                    for m in rows
+                ],
+            }))
+
+        self.provider.side_effect = generate
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            await self.bot.observe(self.event("start", "game"))
+            clock.monotonic.return_value = 2
+            for i in range(4):
+                event = self.event(str(i), "dinner")
+                event.get_sender_id = lambda i=i: str(i % 2)
+                await self.bot.observe(event)
+            self.provider.assert_awaited_once()
+            self.assertIn(self.scope, self.bot.deferred)
+            ticks = iter((5, 9, 10))
+
+            async def advance_clock(_delay):
+                self.provider.assert_awaited_once()
+                clock.monotonic.return_value = next(ticks)
+
+            with patch("plugins.deepark_topic_context.main.asyncio.sleep", advance_clock):
+                await asyncio.wait_for(self.bot.deferred[self.scope][2], timeout=1)
+        self.assertEqual(self.provider.await_count, 2)
+        self.assertEqual(self.bot.store.sessions[self.scope].topic, "dinner")
+
+    async def test_deferred_classification_rechecks_session_permission(self):
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            await self.bot.observe(self.event("seed"))
+            clock.monotonic.return_value = 2
+            await self.bot.observe(self.event("pending-a"))
+            await self.bot.observe(self.event("pending-b"))
+            task = self.bot.deferred[self.scope][2]
+            self.prefs["session_service_config"] = {"llm_enabled": False}
+            clock.monotonic.return_value = 10
+            with patch("plugins.deepark_topic_context.main.asyncio.sleep", AsyncMock()):
+                await asyncio.wait_for(task, timeout=1)
+        self.provider.assert_awaited_once()
+        self.assertNotIn(self.scope, self.bot.deferred)
+        self.assertNotIn(self.scope, self.bot.store.sessions)
+
+    async def test_forgetting_cancels_a_scheduled_probe(self):
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            await self.bot.observe(self.event("seed"))
+            clock.monotonic.return_value = 2
+            await self.bot.observe(self.event("pending-a"))
+            await self.bot.observe(self.event("pending-b"))
+            task = self.bot.deferred[self.scope][2]
+            await self.bot.observe(self.event("forget", "/deepark 忘记 全部"))
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.provider.assert_awaited_once()
+        self.assertNotIn(self.scope, self.bot.deferred)
+        self.assertNotIn(self.scope, self.bot.store.sessions)
 
     async def test_disabled_and_revoked_authorization(self):
         e=self.event(); self.bot.config['enabled']=False
@@ -119,6 +205,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
             clock.monotonic.return_value = 0
             for group in ("a", "b", "c"):
                 self.assertTrue(self.bot.probes.reserve(group, 0))
+            clock.monotonic.return_value = 20
             async with self.bot.semaphore, self.bot.semaphore:
                 await self.bot.observe(self.event())
                 self.provider.assert_not_awaited()
@@ -237,7 +324,9 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
             state.observe("same", "u", "reused id", state.last_seen+1)
             return LLMResponse(role="assistant", completion_text='{"messages":[{"id":"same","topic":"A","relation":"main"}]}')
         self.provider.side_effect = late
-        await self.bot.classify(self.event(),state)
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 1
+            await self.bot.classify(self.event(),state)
         self.provider.assert_awaited_once()
         self.assertEqual(state.topic, "")
         self.assertEqual(state.messages[-1].relation, "unknown")

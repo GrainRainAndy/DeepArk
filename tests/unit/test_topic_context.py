@@ -135,13 +135,60 @@ class TopicTests(unittest.TestCase):
         budget = ProbeSchedule()
         for group in "abc":
             self.assertTrue(budget.reserve(group, 0))
-        self.assertFalse(budget.reserve("quiet", 1))
+        self.assertFalse(budget.reserve("quiet", 20))
         self.assertFalse(budget.reserve("active", 30))
         self.assertTrue(budget.reserve("quiet", 30.1))
         self.assertTrue(budget.reserve("active", 60))
         for group in ("gone1", "gone2", "gone3"):
             self.assertFalse(budget.reserve(group, 61))
         self.assertTrue(budget.reserve("active", 200))
+
+    def test_quiet_groups_do_not_reserve_available_probes(self):
+        budget = ProbeSchedule()
+        for group in ("a", "b", "c"):
+            self.assertTrue(budget.reserve(group, 0))
+        for group in ("quiet1", "quiet2", "quiet3"):
+            self.assertFalse(budget.reserve(group, 1))
+        self.assertTrue(budget.reserve("active", 30))
+        self.assertFalse(budget.reserve("active", 50))
+        self.assertTrue(budget.reserve("quiet1", 60))
+
+    def test_switch_promotes_only_current_votes(self):
+        state = TopicState(0)
+        self.add(state, 0, "game")
+        self.add(state, 1, "tea", "candidate", user="old")
+        self.add(state, 80, "game")
+        self.add(state, 160, "game")
+        for i in range(180, 183):
+            self.add(state, i, "tea", "candidate", user=str(i % 2))
+        context = state.context(182)
+        self.assertEqual(context["main_topic"], "tea")
+        self.assertEqual(context["metrics"]["participants"], 2)
+        self.assertEqual({m["id"] for m in context["messages"] if m["relation"] == "main"},
+                         {"180", "181", "182"})
+
+    def test_candidate_vote_can_expire_while_classifier_is_in_flight(self):
+        state = TopicState(0)
+        self.add(state, 0, "game")
+        self.add(state, 1, "tea", "candidate", user="a")
+        self.add(state, 100, "tea", "candidate", user="b")
+        state.observe("third", "a", "tea question", 120)
+        rows = [{"id": "third", "topic": "tea", "relation": "candidate"}]
+        self.assertTrue(state.apply(json.dumps({"messages": rows}), ["third"], 122))
+        self.assertEqual(state.topic, "game")
+
+    def test_returning_to_a_topic_does_not_revive_its_earlier_main_messages(self):
+        state = TopicState(0)
+        self.add(state, 0, "game", user="previous")
+        for i in range(1, 4):
+            self.add(state, i, "tea", "candidate", user=str(i % 2))
+        for i in range(4, 7):
+            self.add(state, i, "game", "candidate", user=str(i % 2))
+        context = state.context(6)
+        self.assertEqual(context["main_topic"], "game")
+        self.assertEqual(context["metrics"]["participants"], 2)
+        self.assertEqual({m["id"] for m in context["messages"] if m["relation"] == "main"},
+                         {"4", "5", "6"})
 
     def test_candidate_needs_a_live_vote_in_both_outputs(self):
         state = TopicState(0)
@@ -197,6 +244,15 @@ class TopicTests(unittest.TestCase):
         self.assertGreater(len(aside["text"]),0)
         self.assertTrue(any(m["relation"]=="main" for m in context["messages"]))
         self.assertLessEqual(sum(len(m["text"]) for m in context["messages"]),context["metrics"]["context_chars"])
+
+    def test_expired_pending_text_is_not_submitted_as_new_evidence(self):
+        state = TopicState(0)
+        state.observe("old-a", "user-a", "old topic", 0)
+        state.observe("old-b", "user-b", "old topic", 1)
+        state.observe("fresh", "user-a", "new message", 122)
+        self.assertFalse(state.should_defer(122))
+        self.assertEqual([m["id"] for m in state.payload(122)["messages"]], ["fresh"])
+        self.assertTrue(all(m.relation == "aside" for m in list(state.messages)[:2]))
 
     def test_pending_backlog_does_not_replay_old_switches(self):
         s=TopicState(0)

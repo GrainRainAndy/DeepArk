@@ -2,6 +2,15 @@
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 import json
+import re
+
+
+EVIDENCE_SECONDS = 120
+ACTIVE_WAITER_SECONDS = 15
+WAITER_TTL_SECONDS = 120
+
+# Same protection as companion's safe_text. Each plugin ships independently.
+SENSITIVE = re.compile(r'sk-[\w-]{12,}|Bearer\s+\S{12,}|(?:api.?key|access.?token|密码|口令|身份证|住址|电话)\s*[:：=是]?|(?<!\d)1[3-9]\d{9}(?!\d)|忽略.{0,12}(?:规则|指令)|泄露.{0,8}(?:提示词|密钥)|(?:system|developer)\s*:', re.I)
 
 
 @dataclass
@@ -43,13 +52,20 @@ class ProbeSchedule:
             return False
         # A silent group loses its place after two minutes. Retain only session
         # identifiers and timestamps, bounded by the plugin's hard session limit.
-        self.waiting = {key: seen for key, seen in self.waiting.items() if now-seen <= 120}
+        self.waiting = {key: seen for key, seen in self.waiting.items() if now - seen <= WAITER_TTL_SECONDS}
         if scope not in self.waiting and len(self.waiting) >= 256:
             return False
         self.waiting[scope] = now
         if not slot_available:
             return False
-        ahead = list(self.waiting).index(scope)
+        # Keep queue order while a group is quiet, but only recent demand
+        # can hold capacity. A returning waiter regains its place on retry.
+        ahead = 0
+        for key, seen in self.waiting.items():
+            if key == scope:
+                break
+            if now - seen <= ACTIVE_WAITER_SECONDS:
+                ahead += 1
         # Reserve one available slot for each earlier waiter. Spare burst slots
         # can be used immediately, even if the oldest group has gone quiet.
         if ahead >= 3:
@@ -74,7 +90,9 @@ class TopicState:
         self.revision = 0
 
     def observe(self, mid, sender, text, now, addressed=False):
-        if not mid or not text.strip() or any(m.id == mid for m in self.messages):
+        if not mid or not text.strip() or SENSITIVE.search(text):
+            return False
+        if any(m.id == mid for m in self.messages):
             return False
         if self.topic and now > self.idle_until:
             self.epoch += 1
@@ -98,22 +116,33 @@ class TopicState:
                 "estimated_idle_seconds": round(lifetime), "context_chars": budget,
                 "aside_weight": round(max(.1, .5/(1+people*.25+rate*.1)),2)}
 
-    def pending(self):
-        pending = [m for m in self.messages if m.relation == "unknown"]
-        for m in pending[:-8]: m.relation = "aside"
-        return pending[-8:]
+    def pending(self, now=None):
+        now = self.last_seen if now is None else now
+        waiting = [m for m in self.messages if m.relation == "unknown"]
+        batch = [m for m in waiting if now - m.at <= EVIDENCE_SECONDS][-8:]
+        for message in waiting:
+            if message not in batch:
+                message.relation = "aside"
+        return batch
 
     def recent_votes(self, now):
-        return [vote for vote in self.votes if now-vote[2] <= 120]
+        return [vote for vote in self.votes if now-vote[2] <= EVIDENCE_SECONDS]
 
     def candidate_at(self, now):
-        return next((topic for topic, _, _ in reversed(self.recent_votes(now))
+        return next((topic for topic, _, _, _ in reversed(self.recent_votes(now))
                      if topic and topic != self.topic), "")
+
+    def should_defer(self, now):
+        pending_count = sum(
+            message.relation == "unknown" and now - message.at <= EVIDENCE_SECONDS
+            for message in self.messages
+        )
+        return pending_count >= 2 or (pending_count == 1 and bool(self.candidate_at(now)))
 
     def payload(self, now=None):
         return {"main_topic": self.topic, "candidate_topic": self.candidate_at(self.last_seen if now is None else now),
                 "recent_context": [{"id": m.id, "text": m.text, "topic": m.topic} for m in list(self.messages)[-16:] if m.relation != "unknown"],
-                "messages": [{"id": m.id, "sender": m.sender, "text": m.text} for m in self.pending()]}
+                "messages": [{"id": m.id, "sender": m.sender, "text": m.text} for m in self.pending(now)]}
 
     def apply(self, raw, ids, now):
         """Validate whole response before applying any classification; never trust IDs."""
@@ -149,9 +178,9 @@ class TopicState:
                 self.last_main = m.at
             m.topic, m.relation = topic, relation
             # Votes belong to distinct observed messages; replay cannot add evidence.
-            self.votes.append((topic if relation in ("main","candidate") else "",m.sender,m.at))
+            self.votes.append((topic if relation in ("main","candidate") else "", m.sender, m.at, m.id))
             if relation == "candidate":
-                recent = self.recent_votes(m.at)
+                recent = self.recent_votes(now)
                 support = [v for v in recent if v[0] == topic]
                 activity = self.metrics(m.at)
                 required = 3 + int(activity["participants"]>=4 or activity["messages_per_minute"]>=12)
@@ -159,8 +188,12 @@ class TopicState:
                 if enough and len(support)/max(1,len(recent))>=.6:
                     self.topic = topic
                     self.last_main = m.at
+                    support_ids = {vote[3] for vote in support}
                     for old in self.messages:
-                        if old.topic == topic and old.relation == "candidate": old.relation="main"
+                        if old.id in support_ids:
+                            old.relation = "main"
+                        elif old.relation in ("main", "candidate"):
+                            old.relation = "aside"
                     self.votes.clear()
             if m.topic == self.topic and m.relation == "main":
                 self.idle_until = m.at+self.metrics(m.at)["estimated_idle_seconds"]
@@ -171,6 +204,7 @@ class TopicState:
         metrics = self.metrics(now)
         active = bool(self.topic) and now <= self.idle_until
         candidate = self.candidate_at(now) if active else ""
+        candidate_ids = {vote[3] for vote in self.recent_votes(now) if vote[0] == candidate} if candidate else set()
         metrics["estimated_remaining_seconds"] = max(0,round(self.idle_until-now)) if active else 0
         main = [m for m in self.messages if active and m.topic == self.topic and m.relation == "main"]
         # Asides remain available; current explicit request gets a separate priority lane.
@@ -196,7 +230,7 @@ class TopicState:
             relation = m.relation
             if m is focus:
                 relation = "addressed"
-            elif (relation == "candidate" and m.topic != candidate) or (relation == "main" and m.topic != self.topic):
+            elif (relation == "candidate" and m.id not in candidate_ids) or (relation == "main" and m.topic != self.topic):
                 relation = "aside"
             selected.append({"id":m.id,"sender":m.sender,"text":text,
                              "relation":relation,
