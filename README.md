@@ -46,4 +46,4 @@ python3 -m unittest discover -s tests/unit -v
 
 旧部署、授权和初始化脚本已清理，仍可从 Git 历史查看。通用部署器、发布锁、CI 和独立 SDK 测试镜像尚未建立，详见重构计划。
 
-话题插件开发候选版见 [话题上下文说明](docs/features/TOPIC_CONTEXT.md)，尚未部署。
+话题插件的行为、验收和发布流程见 [话题上下文说明](docs/features/TOPIC_CONTEXT.md)。

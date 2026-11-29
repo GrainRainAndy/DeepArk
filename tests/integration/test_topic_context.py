@@ -10,6 +10,7 @@ from astrbot.core.message.components import Plain, At
 from plugins.deepark_topic_context.main import DeeparkTopicContext
 from plugins.deepark_topic_context.core import ProbeSchedule, TopicStore
 from plugins.deepark_companion.main import DeeparkCompanion
+from tests.integration import test_adapter as companion_fixture
 
 
 class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
@@ -146,11 +147,11 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         seen=[]
         async def generate(scope,prompt,*args,**kwargs):seen.append(json.loads(prompt)); return '{"action":"skip"}'
         companion.generate=generate; companion.config={}
-        history=[{'subject':'synthetic','text':str(i)} for i in range(12)]
+        history=[{'subject':'synthetic','text':str(i)} for i in range(25)]
         await companion.participation_decision(self.scope,history,[],{'topic_context':{'main_topic':'x'}})
-        self.assertEqual(len(seen[-1]['recent_messages']),12)
+        self.assertEqual(len(seen[-1]['recent_messages']),25)
         await companion.participation_decision(self.scope,history,[],{})
-        self.assertEqual(len(seen[-1]['recent_messages']),8)
+        self.assertEqual(seen[-1]['recent_messages'], history[-20:])
 
     async def test_revoked_response_clears_text_tools_and_chain(self):
         e=self.event(); stopped=[]; e.stop_event=lambda:stopped.append(True)
@@ -253,3 +254,59 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["main_topic"], "")
         self.assertEqual([(m["text"],m["relation"]) for m in data["messages"]], [("Which tea?", "addressed")])
         self.assertEqual(self.provider.await_count, 1)
+
+
+class TopicParticipationTests(unittest.IsolatedAsyncioTestCase):
+    asyncSetUp = companion_fixture.AdapterTests.asyncSetUp
+    followup_event = companion_fixture.AdapterTests.followup_event
+
+    async def test_topic_context_keeps_trigger_and_bot_turn_during_parallel_chat(self):
+        event, extras = await self.followup_event()
+        event.get_extra = lambda key, default=None: extras.get(key, default)
+        self.bot.participation_decision = DeeparkCompanion.participation_decision.__get__(self.bot)
+        # Parallel chat can arrive during the collection window. The judge
+        # must still decide on the original follow-up from u1.
+        self.bot.store.observe(self.scope, "u2", "aside", "旁聊：今晚吃什么？", time.time())
+
+        async def topic_snapshot():
+            return {
+                "main_topic": "游戏美术", "candidate_topic": "", "metrics": {},
+                "messages": [
+                    {"sender": "u1", "text": "讨论这个角色的皮肤", "relation": "main"},
+                    {"sender": "u2", "text": "旁聊：今晚吃什么？", "relation": "aside"},
+                ],
+            }
+
+        event.set_extra("deepark_topic_snapshot", topic_snapshot)
+        calls = []
+
+        async def generate(scope, prompt, *args, **kwargs):
+            calls.append(json.loads(prompt))
+            return '{"action":"followup","addressed":0.65,"interest":0.1,"value":0.1,"interruption":0.2}'
+
+        self.bot.generate = generate
+        self.assertTrue(await self.bot.maybe_participate(event))
+        self.assertTrue(extras["deepark_followup"])
+        self.assertEqual(len(calls), 1)
+        payload = calls[0]
+        self.assertEqual(payload["current_message"], {"subject": "u1", "text": "为什么这么说？"})
+        self.assertEqual(payload["recent_messages"][-1]["relation"], "aside")
+        self.assertEqual(payload["hints"]["topic_context"]["main_topic"], "游戏美术")
+        self.assertEqual(payload["hints"]["recent_bot_messages"], [
+            {"subject": "@bot", "text": "我觉得阿米娅这个皮肤挺好看"},
+        ])
+
+    async def test_forget_during_topic_lookup_skips_decision(self):
+        event, extras = await self.followup_event()
+        event.get_extra = lambda key, default=None: extras.get(key, default)
+        judge = AsyncMock(return_value="followup")
+        self.bot.participation_decision = judge
+
+        async def topic_snapshot():
+            self.bot.store.forget(self.scope, "u1", None, time.time())
+            return {"main_topic": "stale topic", "messages": []}
+
+        event.set_extra("deepark_topic_snapshot", topic_snapshot)
+        self.assertFalse(await self.bot.maybe_participate(event))
+        judge.assert_not_awaited()
+        self.assertFalse(event.is_at_or_wake_command)

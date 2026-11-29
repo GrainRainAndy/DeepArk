@@ -207,7 +207,7 @@ class Store:
             self.db.execute('BEGIN IMMEDIATE')
             row=self.db.execute('SELECT * FROM sessions WHERE scope=?',(scope,)).fetchone()
             if not row or row['muted'] or not row['last_human']:return False
-            if now-row['last_bot']<self.setting('bot_quiet_seconds',180,60,86400) or now-row['last_unsolicited']<self.setting('unsolicited_gap_seconds',600,60,86400):return False
+            if now-row['last_bot']<self.setting('bot_quiet_seconds',15,15,86400) or now-row['last_unsolicited']<self.setting('unsolicited_gap_seconds',30,30,86400):return False
             idle_count=row['idle_count'] if row['day']==day else 0
             interject_count=row['interject_count'] if row['day']==day else 0
             if mode=='idle':

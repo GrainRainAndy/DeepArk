@@ -214,10 +214,12 @@ class DeeparkCompanion(Star):
         return None
 
     async def participation_decision(self,scope,history,allowed,hints=None):
-        payload={'allowed_actions':allowed+['skip'],'recent_messages':history if (hints or {}).get('topic_context') else history[-8:],'hints':hints or {}}
+        payload=social.decision_payload(history,allowed,hints)
         try:
             raw=await asyncio.wait_for(self.generate(scope,json.dumps(payload,ensure_ascii=False),social.PROMPT,700,provider_id=self.config.get('decision_provider_id','deepark-decision')),timeout=15)
-            return social.choose(raw,allowed)
+            action,detail=social.evaluate(raw,allowed)
+            logger.info("deepark participation decision: allowed=%s detail=%s",allowed,detail)
+            return action
         except Exception as exc:
             logger.warning('deepark participation skipped: %s',type(exc).__name__)
             return 'skip'
@@ -249,19 +251,29 @@ class DeeparkCompanion(Star):
         try:
             delay=max(0,min(3,float(self.config.get('group_collect_seconds',0))))
             if delay:await asyncio.sleep(delay)
+            topic = await self.topic_snapshot(event)
             if not await self.allowed(scope,event.get_group_id()):return False
+            if revision != self.store.revision(scope):return False
             history=self.store.history(scope,time.time())
             if not history or any(x['subject']=='@bot' and x['at']>snapshot for x in history):return False
             snapshot=history[-1]['at']
-            topic = await self.topic_snapshot(event)
             decision_history = history
-            hints = {'current_sender':str(event.get_sender_id()),'reply_to_bot':bool(replies) and not directed_elsewhere,'directed_elsewhere':directed_elsewhere,'bot_named':bool(re.search(r'(?i)(?<![a-z0-9_])deepark(?![a-z0-9_])',text))}
+            hints = {
+                'current_sender': str(event.get_sender_id()),
+                'current_text': text,
+                'reply_to_bot': bool(replies) and not directed_elsewhere,
+                'directed_elsewhere': directed_elsewhere,
+                'bot_named': bool(re.search(r'(?i)(?<![a-z0-9_])deepark(?![a-z0-9_])', text)),
+            }
             if topic:
-                decision_history = [{'subject':m['sender'],'text':m['text'],'relation':m['relation']} for m in topic['messages']]
-                hints['topic_context'] = {k:topic[k] for k in ('main_topic','candidate_topic','metrics')}
-                # Keep bot continuity without duplicating all companion human history.
-                hints['recent_bot_messages'] = [m for m in history if m['subject']=='@bot'][-2:]
-            action=await self.participation_decision(scope,decision_history,actions,hints)
+                decision_history = [{'subject': m['sender'], 'text': m['text'], 'relation': m['relation']}
+                                    for m in topic['messages']]
+                hints['topic_context'] = {k: topic[k] for k in ('main_topic', 'candidate_topic', 'metrics')}
+                hints['recent_bot_messages'] = [
+                    {'subject': '@bot', 'text': m['text'][:300]}
+                    for m in history if m['subject'] == '@bot'
+                ][-2:]
+            action = await self.participation_decision(scope, decision_history, actions, hints)
             if action=='skip':
                 logger.info('deepark participation skip: agent_declined')
                 return False

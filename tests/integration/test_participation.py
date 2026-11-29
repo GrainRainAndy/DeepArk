@@ -9,6 +9,46 @@ from astrbot.api.provider import LLMResponse,ProviderRequest
 class ParticipationSDKTests(unittest.IsolatedAsyncioTestCase):
  asyncSetUp=support.AdapterTests.asyncSetUp
  followup_event=support.AdapterTests.followup_event
+ async def test_observed_scores_wake_native_flow_and_keep_generated_reply(self):
+  from plugins.deepark_companion.main import DeeparkCompanion
+  e,x=await self.followup_event();e.get_extra=lambda k,d=None:x.get(k,d);e.stop_event=lambda:x.update(stopped=True)
+  # Exercise the real judge and validator, replacing only external model I/O.
+  self.bot.participation_decision=DeeparkCompanion.participation_decision.__get__(self.bot)
+  async def generate(scope,prompt,*a,**kw):
+   payload=json.loads(prompt)
+   self.assertEqual(payload['current_message'],{'subject':'u1','text':'为什么这么说？'})
+   return json.dumps(dict(action='followup',addressed=.65,interest=.5,value=.55,interruption=.3))
+  self.bot.generate=generate
+  self.assertTrue(await self.bot.maybe_participate(e))
+  self.assertTrue(e.is_at_or_wake_command)
+  self.assertTrue(x['deepark_followup'])
+  async def check(*a):return True
+  self.bot.output_allowed=check
+  r=LLMResponse(role='assistant',completion_text='因为这个配色很协调')
+  await self.bot.after_response(e,r)
+  self.assertEqual(r.completion_text,'因为这个配色很协调')
+  self.assertFalse(x.get('stopped',False))
+
+ async def test_low_information_followup_reaches_response(self):
+  from plugins.deepark_companion.main import DeeparkCompanion
+  e,x=await self.followup_event();e.get_extra=lambda k,d=None:x.get(k,d);e.stop_event=lambda:x.update(stopped=True)
+  # Exercise the real judge and validator, replacing only external model I/O.
+  self.bot.participation_decision=DeeparkCompanion.participation_decision.__get__(self.bot)
+  async def generate(scope,prompt,*a,**kw):
+   payload=json.loads(prompt)
+   self.assertEqual(payload['current_message'],{'subject':'u1','text':'为什么这么说？'})
+   return json.dumps(dict(action='followup',addressed=.9,interest=.5,value=.3,interruption=.1))
+  self.bot.generate=generate
+  self.assertTrue(await self.bot.maybe_participate(e))
+  self.assertTrue(e.is_at_or_wake_command)
+  self.assertTrue(x['deepark_followup'])
+  async def check(*a):return True
+  self.bot.output_allowed=check
+  r=LLMResponse(role='assistant',completion_text='因为这个配色很协调')
+  await self.bot.after_response(e,r)
+  self.assertEqual(r.completion_text,'因为这个配色很协调')
+  self.assertFalse(x.get('stopped',False))
+
  async def prepared(self):
   e,x=await self.followup_event();e.get_extra=lambda k,d=None:x.get(k,d);e.stop_event=lambda:x.update(stopped=True)
   self.assertTrue(await self.bot.maybe_participate(e))
