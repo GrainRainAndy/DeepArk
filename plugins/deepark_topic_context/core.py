@@ -84,6 +84,7 @@ class TopicState:
         self.topic = ""
         self.votes = deque(maxlen=6)
         self.last_seen = now
+        self.history_since = None
         self.last_main = now
         self.idle_until = now+90
         self.epoch = 0

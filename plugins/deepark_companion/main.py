@@ -213,6 +213,13 @@ class DeeparkCompanion(Star):
             logger.warning('deepark topic bridge unavailable: %s', type(exc).__name__)
         return None
 
+    @staticmethod
+    def topic_bot_history(history, topic):
+        since = topic.get('history_since')
+        bots = [row for row in history if row['subject'] == '@bot'
+                and (since is None or row['at'] >= since)]
+        return [{'subject': '@bot', 'text': row['text'][:300]} for row in bots[-2:]]
+
     async def participation_decision(self,scope,history,allowed,hints=None):
         payload=social.decision_payload(history,allowed,hints)
         try:
@@ -269,10 +276,7 @@ class DeeparkCompanion(Star):
                 decision_history = [{'subject': m['sender'], 'text': m['text'], 'relation': m['relation']}
                                     for m in topic['messages']]
                 hints['topic_context'] = {k: topic[k] for k in ('main_topic', 'candidate_topic', 'metrics')}
-                hints['recent_bot_messages'] = [
-                    {'subject': '@bot', 'text': m['text'][:300]}
-                    for m in history if m['subject'] == '@bot'
-                ][-2:]
+                hints['recent_bot_messages'] = self.topic_bot_history(history, topic)
             action = await self.participation_decision(scope, decision_history, actions, hints)
             if action=='skip':
                 logger.info('deepark participation skip: agent_declined')
@@ -354,8 +358,8 @@ class DeeparkCompanion(Star):
         if not event.get_group_id() or not await self.allowed(event.unified_msg_origin,event.get_group_id()):return
         scope,user=event.unified_msg_origin,str(event.get_sender_id())
         if topic:
-            bots = [m for m in self.store.history(scope,time.time()) if m['subject']=='@bot'][-2:]
-            event.set_extra('deepark_topic_bot_context', (req, [{'subject':'@bot','text':m['text'][:300]} for m in bots]))
+            bots = self.topic_bot_history(self.store.history(scope, time.time()), topic)
+            event.set_extra('deepark_topic_bot_context', (req, bots))
         if self.config.get('memory_backend')=='livingmemory':
             req.system_prompt+=self.news_context()
             event.set_extra('deepark_generation',self.store.generation(scope,user))

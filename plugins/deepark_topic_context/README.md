@@ -66,7 +66,8 @@ failure, the original companion path remains. It does not alter companion budget
 permission gates, bot-reply freshness checks, output checks, or outbound transport.
 Requests enriched by the topic plugin have an empty tool set so withdrawn
 topic context cannot reach a write-capable tool through the SDK loop.
-Requests without topic enrichment retain their configured tools.
+When the current message is the only available context, the plugin skips
+enrichment and preserves the configured tools.
 Other plugins and SDK tool-call histories retain their own context ownership; this
 plugin does not claim to bound the entire model request or all plugins' memory.
 
@@ -74,9 +75,12 @@ The final prompt adapts the response to the topic while preserving persona and
 sender identity. It requests silence for unrelated unsolicited interruptions;
 final language-model behavior is not a deterministic guarantee. Companion owns
 send and participation decisions. Delayed classification
-updates the cache for future replies. The transient group cache is cleared by
-`/deepark 忘记...` and by administrator commands `/lmem forget <id>` or `/lmem reset`.
-LivingMemory queries leave the topic cache in place. LivingMemory manages its own stored data.
+updates the cache for future replies. Successful AstrBot `/reset` and `/new`
+commands clear the transient topic cache and cancel pending classifier work.
+The cache also clears for `/deepark 忘记...` and SDK-authorized LivingMemory
+`forget <id>` or `reset` commands, including when invoked by mentioning the bot.
+LivingMemory queries leave the topic cache in place. The companion bridge
+shares bot replies recorded during the current topic cache only.
 
 ## Offline acceptance
 

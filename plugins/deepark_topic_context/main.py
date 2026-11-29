@@ -10,6 +10,8 @@ from astrbot.api.provider import ProviderRequest, LLMResponse
 from astrbot.api.star import Star, Context
 from astrbot.core.agent.tool import ToolSet
 from astrbot.core.message.components import At, Plain
+from astrbot.core.star.filter.command import CommandFilter
+from astrbot.core.star.star import star_map
 from .core import ProbeSchedule, TopicStore
 
 DEFERRED_POLL_SECONDS = 5
@@ -184,14 +186,21 @@ class DeeparkTopicContext(Star):
         event.set_extra("enable_streaming",False)
         parts=event.message_obj.message
         text="".join(p.text for p in parts if isinstance(p,Plain)).strip()
-        if text.startswith("/"):
+        # The SDK has already matched commands against its normalized message
+        # and filtered them by permission and session before running listeners.
+        command_handlers = [
+            handler for handler in event.get_extra("activated_handlers", ())
+            if any(isinstance(item, CommandFilter) for item in handler.event_filters)
+        ]
+        for handler in command_handlers:
+            plugin = star_map.get(handler.handler_module_path)
+            if (plugin and plugin.name == "astrbot_plugin_livingmemory"
+                    and handler.handler_name in {"forget", "reset"} and event.is_admin()):
+                self.forget(scope)
+                return
+        if command_handlers or text.startswith("/"):
             command = text.split()
-            companion_forget = command[:2] == ["/deepark", "忘记"] and len(command) >= 3
-            livingmemory_forget = (
-                command == ["/lmem", "reset"]
-                or (command[:2] == ["/lmem", "forget"] and len(command) == 3 and command[2].isdecimal())
-            )
-            if companion_forget or (livingmemory_forget and event.is_admin()):
+            if command[:2] == ["/deepark", "忘记"] and len(command) >= 3:
                 self.forget(scope)
             return
         mid=str(getattr(event.message_obj,"message_id","") or "")
@@ -201,12 +210,24 @@ class DeeparkTopicContext(Star):
         event.set_extra("deepark_topic_snapshot",lambda: self.snapshot(event))
         now=time.monotonic()
         state=self.store.get(scope,now)
+        previous_epoch = state.epoch
         accepted = state.observe(mid,str(event.get_sender_id()),text,now,addressed)
+        if accepted and (state.history_since is None or state.epoch != previous_epoch):
+            state.history_since = time.time()
         self.prune_deferred()
         if accepted and scope not in self.deferred and self.config.get("classifier_provider_id", "").strip():
             epoch = state.epoch
             task = asyncio.create_task(self.classify_later(event, state, epoch))
             self.deferred[scope] = (state, epoch, task)
+
+    @filter.on_decorating_result(priority=100000)
+    async def clear_confirmed_group_reset(self, event: AstrMessageEvent):
+        # Native /reset and /new set this flag only after successful storage.
+        if (event.get_group_id()
+                and event.get_extra("_clean_group_context_session", False)
+                and not event.get_extra("deepark_topic_reset_handled", False)):
+            self.forget(event.unified_msg_origin)
+            event.set_extra("deepark_topic_reset_handled", True)
 
     async def snapshot(self,event):
         if not await self.allowed(event):
@@ -216,7 +237,9 @@ class DeeparkTopicContext(Star):
         if state is None:return None
         mid=str(getattr(event.message_obj,"message_id","") or "")
         addressed=event.get_extra("deepark_topic_addressed",False)
-        return state.context(time.monotonic(),mid if addressed else None)
+        data = state.context(time.monotonic(), mid if addressed else None)
+        data["history_since"] = state.history_since
+        return data
 
     @filter.on_llm_request(priority=-100)
     async def inject(self,event: AstrMessageEvent,req: ProviderRequest):
@@ -234,7 +257,11 @@ class DeeparkTopicContext(Star):
         data=state.context(time.monotonic(),mid if addressed else None,sum(len(m['text']) for m in bots))
         data['recent_bot_messages']=bots
         data['unsolicited_companion']=bool(event.get_extra('deepark_followup',False) or event.get_extra('deepark_interject',False)) and not addressed
-        if not data["main_topic"] and not (addressed and any(m["id"] == mid for m in data["messages"])):
+        if not data["main_topic"] and not (
+            addressed and any(message["id"] == mid for message in data["messages"])
+        ):
+            return
+        if not bots and not any(message["id"] != mid for message in data["messages"]):
             return
         req.system_prompt=(req.system_prompt or "")+GUIDANCE+json.dumps(data,ensure_ascii=False)
         # AstrBot 4.29's tool-start hook is observational. Keep these requests
