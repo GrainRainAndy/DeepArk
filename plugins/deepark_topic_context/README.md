@@ -43,7 +43,9 @@ the plugin retries after a short delay. Retries check permission again and obey
 the same provider concurrency and quota limits. On expiry of the main topic,
 the next message starts a fresh topic epoch and retains call history. Results from
 older epochs are discarded. Two calls can run concurrently, each with a five-second
-timeout.
+timeout. The message handler queues classification without waiting for the model.
+A timeout or invalid result can be retried while pending evidence is fresh and
+the existing limits permit a call.
 No classifier calls occur with default settings. Enabled real use can incur model
 costs; this delivery only tests a fake provider. Semantic accuracy needs separately
 agreed model evaluation; fake-provider tests verify mechanics, not model accuracy.
@@ -62,6 +64,9 @@ and removes duplicate companion human-history injection when a topic snapshot is
 available. Without the new plugin, without an established topic, or on bridge
 failure, the original companion path remains. It does not alter companion budgets,
 permission gates, bot-reply freshness checks, output checks, or outbound transport.
+Requests enriched by the topic plugin have an empty tool set so withdrawn
+topic context cannot reach a write-capable tool through the SDK loop.
+Requests without topic enrichment retain their configured tools.
 Other plugins and SDK tool-call histories retain their own context ownership; this
 plugin does not claim to bound the entire model request or all plugins' memory.
 
@@ -69,8 +74,9 @@ The final prompt adapts the response to the topic while preserving persona and
 sender identity. It requests silence for unrelated unsolicited interruptions;
 final language-model behavior is not a deterministic guarantee. Companion owns
 send and participation decisions. Delayed classification
-updates the cache for future replies. It honors `/deepark 忘记...` and `/lmem...` by clearing its
-transient group cache; this does not delete another plugin's memory.
+updates the cache for future replies. The transient group cache is cleared by
+`/deepark 忘记...` and by administrator commands `/lmem forget <id>` or `/lmem reset`.
+LivingMemory queries leave the topic cache in place. LivingMemory manages its own stored data.
 
 ## Offline acceptance
 

@@ -14,7 +14,7 @@ Read README.md, CONTRIBUTING.md, docs/OPERATIONS.md and docs/TESTING.md before w
 
 ## Production
 
-- Existing connection: `ssh aliyun-ecs`; production is `/home/grainrain/astrbot`, not a development checkout.
+- Existing connection: `ssh aliyun-ecs`; production is `/srv/deepark`, not a development checkout.
 - Routine development does not authorize deployment, configuration changes, restart, or live message sends. Follow the current task's explicit scope and existing session authorization.
 - No separate test QQ is planned. Use synthetic inputs, fake sends and temporary storage. Do not connect test processes to production NapCat or duplicate the QQ login.
 - Never print credentials or copy production credentials/chat databases into the repository or onto a developer's computer.

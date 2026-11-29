@@ -1,23 +1,22 @@
 # 当前运行与运维
 
-最后核对：2026-10-28。本文记录核对时事实，不保证后续线上状态不变。开发流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)，历史操作见 [历史运维](history/HISTORICAL_OPERATIONS.md)。
+运行目录与 AstrBot 挂载核对于 2026-11-29。历史配置和回滚记录以各项标注日期为准。开发流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)，历史操作见 [历史运维](history/HISTORICAL_OPERATIONS.md)。
 
 ## 当前生产
 
-- 连接：`ssh aliyun-ecs`。主目录 `/home/grainrain/astrbot`，Compose 文件 `astrbot.yml`。
-- 容器 `astrbot` 与 `napcat` 在核对时均运行；`/home/grainrain/astrbot/data` 绑定到 `/AstrBot/data`。
-- 自研插件：`data/plugins/astrbot_plugin_deepark_companion`，v0.6.0；12 个源码/schema/元数据文件与本地完全一致。
-- 配置：`data/config/astrbot_plugin_deepark_companion_config.json`；核对到 `enabled=true`、`proactive_enabled=true`、`dry_run=false`、`auto_memory=false`。2026-10-28 起群授权直接读取各会话有效 AstrBot 配置的 `platform_settings.id_whitelist`，取消独立 `allow_groups`；当前两个群（含测试群）获得授权。每次检查重新读取，增删白名单随有效配置立即生效。关闭白名单总开关不会使 companion 向所有群开放；仍要求显式群条目，空列表拒绝全部群。私聊及其他平台 UMO 不授权当前群。
+- 使用各自已配置的 SSH 入口。本次通过 `ssh zcDeepArk` 核对。
+- 运行中的 `astrbot` 使用 `/srv/deepark/astrbot.yml`，宿主机 `/srv/deepark/data` 挂载到容器内 `/AstrBot/data`。
+- 自研插件 `/srv/deepark/data/plugins/astrbot_plugin_deepark_companion` 为 v0.6.0。上次比对时，12 个仓库源码、schema 和元数据文件与 `c19ac3a` 逐字节相同。
+- 配置文件位于 `/srv/deepark/data/config/astrbot_plugin_deepark_companion_config.json`。2026-10-28 核对到 `enabled=true`、`proactive_enabled=true`、`dry_run=false`、`auto_memory=false`。2026-10-28 起群授权直接读取各会话有效 AstrBot 配置的 `platform_settings.id_whitelist`，取消独立 `allow_groups`；当时两个群（含测试群）获得授权。每次检查重新读取，增删白名单随有效配置立即生效。关闭白名单总开关不会使 companion 向所有群开放；仍要求显式群条目，空列表拒绝全部群。私聊及其他平台 UMO 不授权当前群。
 - 群参与的规则见 [GROUP_PARTICIPATION.md](features/GROUP_PARTICIPATION.md)。不要继续使用旧记录的“群未授权、主动关闭”描述。
 - LivingMemory 是普通长期记忆入口；companion 保留公开资料层及节奏管理。资料撤回与 LivingMemory 软归档不等于删除所有原始历史/备份。
-- 生产数据和备份保留在服务器；路径 `/home/grainrain/astrbot-backups`。不纳入 Git，不复制到开发电脑。
-- 当前 SSH 用户管理 Docker 需要 sudo。不会在本轮变更账号、权限或服务。
+- 生产备份保存在服务器上的受限目录。历史备份位置见回滚记录。
 
 ## 只读核对
 
 ```sh
-ssh aliyun-ecs 'sudo -n docker ps --format "{{.Names}}\t{{.Image}}\t{{.Status}}"'
-ssh aliyun-ecs 'sudo -n docker inspect astrbot --format "{{.Image}}"'
+ssh zcDeepArk 'docker ps --format "{{.Names}}\t{{.Image}}\t{{.Status}}"'
+ssh zcDeepArk 'docker inspect astrbot --format "{{.Image}}"'
 ```
 
 不要把完整 Docker inspect、生产配置或未脱敏日志粘贴进 PR，它们可能含凭据或真实会话内容。

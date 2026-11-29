@@ -4,7 +4,7 @@ import json
 import time
 import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from astrbot.api.provider import ProviderRequest, LLMResponse
 from astrbot.core.message.components import Plain, At
 from plugins.deepark_topic_context.main import DeeparkTopicContext
@@ -34,16 +34,21 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.mock=patch('plugins.deepark_topic_context.main.sp.get_async',read)
         self.mock.start();self.addCleanup(self.mock.stop)
 
+    async def observe_now(self, event):
+        await self.bot.observe(event)
+        if entry := self.bot.deferred.get(self.scope):
+            await asyncio.wait_for(entry[2], timeout=1)
+
     def event(self,mid='1',text='synthetic game question',addressed=False):
         extra={}
         return types.SimpleNamespace(unified_msg_origin=self.scope,get_group_id=lambda:'42',
             get_platform_name=lambda:'aiocqhttp',plugins_name=None,get_sender_id=lambda:'user1',
-            get_self_id=lambda:'bot',is_at_or_wake_command=addressed,
+            get_self_id=lambda:'bot',is_at_or_wake_command=addressed,is_admin=lambda:True,
             message_obj=types.SimpleNamespace(message_id=mid,message=[Plain(text=text)]+([At(qq='bot')] if addressed else [])),
             set_extra=lambda k,v:extra.update({k:v}),get_extra=lambda k,d=None:extra.get(k,d))
 
     async def test_observe_and_enrich_preserves_tool_history(self):
-        e=self.event(); await self.bot.observe(e)
+        e=self.event(); await self.observe_now(e)
         req=ProviderRequest(system_prompt='persona',contexts=[{'role':'user','content':'keep'}])
         await self.bot.inject(e,req)
         self.assertIn('synthetic game',req.system_prompt)
@@ -64,10 +69,10 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         for text in ("api_key: synthetic-only", "密码：模拟文本", "x" * 1001 + " Bearer synthetic-only-token"):
             self.assertIsNone(safe_text(text))
-            await self.bot.observe(self.event(text[:20], text))
+            await self.observe_now(self.event(text[:20], text))
         self.provider.assert_not_awaited()
         event = self.event("ordinary", "synthetic game question", addressed=True)
-        await self.bot.observe(event)
+        await self.observe_now(event)
         self.provider.assert_awaited_once()
         payload = json.loads(self.provider.await_args.kwargs["prompt"])
         self.assertEqual([m["id"] for m in payload["messages"]], ["ordinary"])
@@ -89,7 +94,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.provider.side_effect = generate
         with patch("plugins.deepark_topic_context.main.time") as clock:
             clock.monotonic.return_value = 0
-            await self.bot.observe(self.event("start", "game"))
+            await self.observe_now(self.event("start", "game"))
             clock.monotonic.return_value = 2
             for i in range(4):
                 event = self.event(str(i), "dinner")
@@ -111,7 +116,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_deferred_classification_rechecks_session_permission(self):
         with patch("plugins.deepark_topic_context.main.time") as clock:
             clock.monotonic.return_value = 0
-            await self.bot.observe(self.event("seed"))
+            await self.observe_now(self.event("seed"))
             clock.monotonic.return_value = 2
             await self.bot.observe(self.event("pending-a"))
             await self.bot.observe(self.event("pending-b"))
@@ -127,7 +132,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_forgetting_cancels_a_scheduled_probe(self):
         with patch("plugins.deepark_topic_context.main.time") as clock:
             clock.monotonic.return_value = 0
-            await self.bot.observe(self.event("seed"))
+            await self.observe_now(self.event("seed"))
             clock.monotonic.return_value = 2
             await self.bot.observe(self.event("pending-a"))
             await self.bot.observe(self.event("pending-b"))
@@ -141,9 +146,9 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_and_revoked_authorization(self):
         e=self.event(); self.bot.config['enabled']=False
-        await self.bot.observe(e); self.provider.assert_not_awaited()
+        await self.observe_now(e); self.provider.assert_not_awaited()
         self.bot.config['enabled']=True
-        await self.bot.observe(e)
+        await self.observe_now(e)
         self.native['platform_settings']['id_whitelist']=[]
         req=ProviderRequest(system_prompt='persona'); await self.bot.inject(e,req)
         self.assertEqual(req.system_prompt,'persona')
@@ -151,33 +156,68 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unknown_group_private_and_service_disabled(self):
         e=self.event(); e.get_group_id=lambda:''
-        await self.bot.observe(e); self.provider.assert_not_awaited()
+        await self.observe_now(e); self.provider.assert_not_awaited()
         e=self.event(); self.prefs['session_service_config']={'llm_enabled':False}
-        await self.bot.observe(e); self.provider.assert_not_awaited()
+        await self.observe_now(e); self.provider.assert_not_awaited()
         self.prefs.clear(); self.bot.config['allowed_sessions']=[]
-        await self.bot.observe(e); self.provider.assert_not_awaited()
+        await self.observe_now(e); self.provider.assert_not_awaited()
 
     async def test_explicit_mention_not_companion_wakeup(self):
-        e=self.event(addressed=True); await self.bot.observe(e)
+        e=self.event(addressed=True); await self.observe_now(e)
         e.is_at_or_wake_command=True
         data=await self.bot.snapshot(e)
         self.assertEqual(data['addressed_id'],'1')
-        e=self.event('2'); await self.bot.observe(e)
+        e=self.event('2'); await self.observe_now(e)
         e.is_at_or_wake_command=True
         self.assertIsNone((await self.bot.snapshot(e))['addressed_id'])
 
-    async def test_timeout_keeps_context_and_does_not_raise(self):
-        self.provider.side_effect=asyncio.TimeoutError
-        e=self.event(); await self.bot.observe(e)
-        self.assertEqual(len(self.bot.store.sessions[self.scope].messages),1)
-        self.assertEqual(self.bot.store.sessions[self.scope].topic,'')
+    async def test_timeout_and_invalid_response_retry_within_budget(self):
+        generate = self.provider.side_effect
+        attempts = 0
+
+        async def classify(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise asyncio.TimeoutError()
+            if attempts == 2:
+                return LLMResponse(role="assistant", completion_text="invalid JSON")
+            return await generate(**kwargs)
+
+        self.provider.side_effect = classify
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            ticks = iter((5, 10, 15, 20))
+
+            async def advance_clock(_delay):
+                clock.monotonic.return_value = next(ticks)
+
+            with patch("plugins.deepark_topic_context.main.asyncio.sleep", advance_clock):
+                await self.observe_now(self.event())
+        self.assertEqual(attempts, 3)
+        self.assertEqual([at for at, _ in self.bot.probes.calls], [0, 10, 20])
+        self.assertEqual(self.bot.store.sessions[self.scope].topic, "synthetic game")
+
+    async def test_retry_stops_after_pending_evidence_expires(self):
+        self.provider.side_effect = asyncio.TimeoutError
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            ticks = iter((5, 121))
+
+            async def advance_clock(_delay):
+                clock.monotonic.return_value = next(ticks)
+
+            with patch("plugins.deepark_topic_context.main.asyncio.sleep", advance_clock):
+                await self.observe_now(self.event())
+        self.provider.assert_awaited_once()
+        self.assertNotIn(self.scope, self.bot.deferred)
 
     async def test_revoke_during_provider_call(self):
         async def revoke(**kw):
             self.bot.config['enabled']=False
             return LLMResponse(role='assistant',completion_text='{"messages":[]}')
         self.provider.side_effect=revoke
-        await self.bot.observe(self.event())
+        await self.observe_now(self.event())
         self.assertNotIn(self.scope,self.bot.store.sessions)
 
     async def test_forget_during_provider_call_cannot_restore_state(self):
@@ -185,19 +225,19 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.bot.store.forget(self.scope)
             return LLMResponse(role='assistant',completion_text='{"messages":[{"id":"1","topic":"x","relation":"main"}]}')
         self.provider.side_effect=forget
-        await self.bot.observe(self.event())
+        await self.observe_now(self.event())
         self.assertNotIn(self.scope,self.bot.store.sessions)
 
     async def test_duplicate_throttle_and_global_budget(self):
-        e=self.event(); await self.bot.observe(e); await self.bot.observe(e)
-        await self.bot.observe(self.event('2'))
+        e=self.event(); await self.observe_now(e); await self.observe_now(e)
+        await self.observe_now(self.event('2'))
         self.assertEqual(self.provider.await_count,1)
         # Additional scopes share the same three-call burst.
         now = time.monotonic()
         self.assertTrue(self.bot.probes.reserve("other1",now))
         self.assertTrue(self.bot.probes.reserve("other2",now))
         self.bot.store.forget(self.scope)
-        await self.bot.observe(self.event('3'))
+        await self.observe_now(self.event('3'))
         self.assertEqual(self.provider.await_count,1)
 
     async def test_busy_provider_keeps_waiting_group_priority_without_charging_it(self):
@@ -207,23 +247,68 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.bot.probes.reserve(group, 0))
             clock.monotonic.return_value = 20
             async with self.bot.semaphore, self.bot.semaphore:
-                await self.bot.observe(self.event())
+                await self.observe_now(self.event())
                 self.provider.assert_not_awaited()
         self.assertFalse(self.bot.probes.reserve("newer", 30))
         with patch("plugins.deepark_topic_context.main.time") as clock:
             clock.monotonic.return_value = 30.1
-            await self.bot.observe(self.event("2"))
+            await self.observe_now(self.event("2"))
         self.provider.assert_awaited_once()
 
     async def test_forgetting_command_purges_topic(self):
-        await self.bot.observe(self.event())
-        await self.bot.observe(self.event('2','/deepark 忘记 全部'))
+        await self.observe_now(self.event())
+        await self.observe_now(self.event('2','/deepark 忘记 全部'))
         self.assertNotIn(self.scope,self.bot.store.sessions)
+
+    async def test_read_only_livingmemory_commands_preserve_topic(self):
+        await self.observe_now(self.event())
+        original = self.bot.store.sessions[self.scope]
+        for command in ("/lmem status", "/lmem search topic", "/lmem help",
+                        "/lmem cleanup preview", "/lmemory", "/lmem forget nope"):
+            await self.observe_now(self.event("command", command))
+            self.assertIs(self.bot.store.sessions[self.scope], original)
+        unauthorised = self.event("command", "/lmem forget 7")
+        unauthorised.is_admin = lambda: False
+        await self.observe_now(unauthorised)
+        self.assertIs(self.bot.store.sessions[self.scope], original)
+        await self.observe_now(self.event("command", "/lmem forget 7"))
+        self.assertNotIn(self.scope, self.bot.store.sessions)
+        await self.observe_now(self.event("next"))
+        await self.observe_now(self.event("command", "/lmem reset"))
+        self.assertNotIn(self.scope, self.bot.store.sessions)
+
+    async def test_slow_classification_does_not_block_downstream_messages(self):
+        first_started = asyncio.Event()
+        release = asyncio.Event()
+        generate = self.provider.side_effect
+
+        async def classify(**kwargs):
+            first_started.set()
+            await release.wait()
+            return await generate(**kwargs)
+
+        self.provider.side_effect = classify
+        delivered = []
+
+        async def dispatch(msg_id):
+            await self.bot.observe(self.event(msg_id))
+            delivered.append(msg_id)
+
+        first = asyncio.create_task(dispatch("A"))
+        try:
+            await asyncio.wait_for(first_started.wait(), timeout=1)
+            await asyncio.wait_for(dispatch("B"), timeout=1)
+            self.assertEqual(delivered, ["A", "B"])
+            self.assertEqual([m.id for m in self.bot.store.sessions[self.scope].messages],
+                             ["A", "B"])
+        finally:
+            release.set()
+            await asyncio.wait_for(first, timeout=1)
 
     async def test_bridge_present_absent_and_failure(self):
         companion=DeeparkCompanion.__new__(DeeparkCompanion)
         e=self.event(); self.assertIsNone(await companion.topic_snapshot(e))
-        await self.bot.observe(e)
+        await self.observe_now(e)
         self.assertEqual((await companion.topic_snapshot(e))['main_topic'],'synthetic game')
         async def fail():raise RuntimeError('synthetic failure')
         e.set_extra('deepark_topic_snapshot',fail)
@@ -240,9 +325,87 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         await companion.participation_decision(self.scope,history,[],{})
         self.assertEqual(seen[-1]['recent_messages'], history[-20:])
 
+    async def test_tool_loop_cannot_write_memory_from_revoked_topic_context(self):
+        from astrbot.core.agent.hooks import BaseAgentRunHooks
+        from astrbot.core.agent.run_context import ContextWrapper
+        from astrbot.core.agent.runners.tool_loop_agent_runner import ToolLoopAgentRunner
+        from astrbot.core.agent.tool import FunctionTool, ToolSet
+        from mcp.types import CallToolResult, TextContent
+
+        tool = FunctionTool(name="memorize_long_term_memory", description="Synthetic write",
+                            parameters={"type": "object", "properties": {}})
+        shared_tools = ToolSet(tools=[tool])
+
+        async def execute(**kwargs):
+            yield CallToolResult(content=[TextContent(type="text", text="synthetic write completed")])
+
+        for mode in ("full", "skills_like"):
+            for action in ("control", "forget", "deny"):
+                with self.subTest(mode=mode, action=action):
+                    # Seed directly so the case does not depend on shared quota.
+                    event = self.event(f"{mode}-{action}", addressed=True)
+                    if action != "control":
+                        self.bot.config["enabled"] = True
+                        self.bot.store.forget(self.scope)
+                        now = time.monotonic()
+                        state = self.bot.store.get(self.scope, now)
+                        msg_id = event.message_obj.message_id
+                        state.observe(msg_id, "speaker", "synthetic topic", now)
+                        state.apply(json.dumps({"messages": [
+                            {"id": msg_id, "topic": "game", "relation": "main"},
+                        ]}), [msg_id], now)
+                    req = ProviderRequest(prompt="synthetic question", system_prompt="persona",
+                                          func_tool=shared_tools)
+                    if action == "control":
+                        self.bot.store.forget(self.scope)
+                        await self.bot.inject(event, req)
+                        self.assertIs(req.func_tool, shared_tools)
+                    else:
+                        await self.bot.inject(event, req)
+                        self.assertIn("TOPIC_DATA_JSON", req.system_prompt)
+                        self.assertTrue(req.func_tool.empty())
+                    responses = 0
+
+                    async def text_chat(**kwargs):
+                        nonlocal responses
+                        responses += 1
+                        tools = kwargs["func_tool"]
+                        if action != "control":
+                            self.assertTrue(tools is None or tools.empty())
+                        if responses == 1 and action == "forget":
+                            await self.bot.observe(self.event("forget", "/deepark 忘记 全部"))
+                        if responses == 1 and action == "deny":
+                            self.prefs["session_service_config"] = {"llm_enabled": False}
+                        if responses <= (2 if mode == "skills_like" else 1):
+                            return LLMResponse(role="assistant", tools_call_name=[tool.name],
+                                               tools_call_args=[{}], tools_call_ids=["synthetic-call"])
+                        return LLMResponse(role="assistant", completion_text="synthetic final answer")
+
+                    executor = types.SimpleNamespace(execute=Mock(side_effect=execute))
+                    provider = types.SimpleNamespace(provider_config={}, text_chat=text_chat)
+                    runner = ToolLoopAgentRunner()
+                    await runner.reset(
+                        provider, req, ContextWrapper(context=None), executor, BaseAgentRunHooks(),
+                        tool_schema_mode=mode,
+                    )
+                    async for _ in runner.step_until_done(max_step=4):
+                        pass
+                    self.assertGreaterEqual(responses, 2)
+                    if action == "control":
+                        executor.execute.assert_called_once()
+                    else:
+                        executor.execute.assert_not_called()
+                        stopped = []
+                        event.stop_event = lambda: stopped.append(True)
+                        await self.bot.guard_response(event, runner.final_llm_resp)
+                        self.assertEqual(runner.final_llm_resp.completion_text, "")
+                        self.assertTrue(stopped)
+                    self.prefs.clear()
+                    self.assertIs(shared_tools.get_tool(tool.name), tool)
+
     async def test_revoked_response_clears_text_tools_and_chain(self):
         e=self.event(); stopped=[]; e.stop_event=lambda:stopped.append(True)
-        await self.bot.observe(e)
+        await self.observe_now(e)
         req=ProviderRequest(system_prompt='persona'); await self.bot.inject(e,req)
         self.bot.store.forget(self.scope)
         response=LLMResponse(role='assistant',completion_text='stale',tools_call_name=['fake'],tools_call_args=[{}])
@@ -253,13 +416,22 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(stopped)
 
     async def test_failed_classification_preserves_existing_prompt(self):
-        self.provider.side_effect=asyncio.TimeoutError
-        e=self.event(); await self.bot.observe(e)
-        req=ProviderRequest(system_prompt='persona'); await self.bot.inject(e,req)
-        self.assertEqual(req.system_prompt,'persona')
+        started = asyncio.Event()
+
+        async def fail(**kwargs):
+            started.set()
+            raise asyncio.TimeoutError()
+
+        self.provider.side_effect = fail
+        e = self.event()
+        await self.bot.observe(e)
+        await asyncio.wait_for(started.wait(), timeout=1)
+        req = ProviderRequest(system_prompt="persona")
+        await self.bot.inject(e, req)
+        self.assertEqual(req.system_prompt, "persona")
 
     async def test_bot_context_is_request_scoped_and_budgeted(self):
-        e=self.event(); await self.bot.observe(e)
+        e=self.event(); await self.observe_now(e)
         req=ProviderRequest(system_prompt='persona')
         e.set_extra('deepark_topic_bot_context',(req,[{'subject':'@bot','text':'b'*300}]))
         await self.bot.inject(e,req)
@@ -283,7 +455,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         e.get_message_str=lambda:'unique synthetic human message'
         companion.store.observe(self.scope,'user1','1',e.get_message_str(),time.time())
         companion.store.record_bot(self.scope,'unique synthetic bot answer',time.time())
-        await self.bot.observe(e)
+        await self.observe_now(e)
         req=ProviderRequest(system_prompt='persona',contexts=[])
         await companion.inject(e,req)
         await self.bot.inject(e,req)
@@ -304,7 +476,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
                 if enabled:
                     self.prefs["session_plugin_config"] = {self.scope: {"disabled_plugins": ["deepark_companion"]}}
                 event = self.event(str(enabled), "current side question", addressed=True)
-                await self.bot.observe(event)
+                await self.observe_now(event)
                 request = ProviderRequest(system_prompt="persona", contexts=[])
                 await companion.inject(event, request)
                 await self.bot.inject(event, request)
@@ -333,10 +505,10 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_addressed_request_after_expiry_with_no_budget(self):
         self.bot.config["probes_per_hour"] = 1
-        await self.bot.observe(self.event())
+        await self.observe_now(self.event())
         self.bot.store.sessions[self.scope].idle_until = time.monotonic()-1
         e = self.event("2", "Which tea?", addressed=True)
-        await self.bot.observe(e)
+        await self.observe_now(e)
         req = ProviderRequest(system_prompt="persona")
         await self.bot.inject(e,req)
         data = json.loads(req.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
