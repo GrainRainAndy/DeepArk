@@ -86,7 +86,10 @@ A request skips topic enrichment if a reset replaces that epoch. Companion bot
 replies staged for a request are used only for the specific cache version.
 A revoked cache or a failed authorization check blocks topic-enriched responses.
 Companion rechecks the topic epoch after its async checks and before reserving
-reply quota or saving bot history.
+reply quota or saving bot history. Follow-up and interjection decisions recheck
+the observed epoch before waking the bot and before loading fallback history.
+Late response and pre-send result hooks suppress replies invalidated by a
+reset during other plugins' async work.
 
 ## Offline acceptance
 

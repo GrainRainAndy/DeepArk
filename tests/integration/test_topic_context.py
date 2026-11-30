@@ -719,6 +719,154 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(event.get_extra("deepark_reply_reserved", False), not reset)
                 self.assertEqual(any(row["text"] == "synthetic model reply" for row in rows), not reset)
 
+    async def test_followup_reset_blocks_wakeup_or_fallback_history(self):
+        from pathlib import Path
+        import tempfile
+        from plugins.deepark_companion.core import Store
+
+        for reset_during_decision in (False, True):
+            with self.subTest(reset_during_decision=reset_during_decision), tempfile.TemporaryDirectory() as root:
+                self.bot.forget(self.scope)
+                self.bot.probes = ProbeSchedule()
+                companion = DeeparkCompanion.__new__(DeeparkCompanion)
+                companion.config = {"enabled": True, "dry_run": False, "memory_backend": "livingmemory"}
+                companion.context = self.bot.context
+                companion.news_context = lambda: ""
+                companion.busy = set()
+                companion.store = Store(Path(root) / "test.db")
+                try:
+                    started = asyncio.Event()
+                    resume = asyncio.Event()
+
+                    async def judge(*args):
+                        started.set()
+                        await resume.wait()
+                        return "followup"
+
+                    companion.participation_decision = judge
+                    await self.observe_now(self.event("prior", "synthetic topic"))
+                    companion.store.record_bot(self.scope, "synthetic first reply", time.time())
+                    event = self.event("trigger", "synthetic follow-up")
+                    event.get_message_str = lambda: "synthetic follow-up"
+                    stopped = []
+                    event.stop_event = lambda: stopped.append(True)
+                    await self.observe_now(event)
+                    companion.store.observe(self.scope, "user1", "trigger", event.get_message_str(), time.time())
+                    task = asyncio.create_task(companion.maybe_participate(event))
+                    await asyncio.wait_for(started.wait(), timeout=1)
+                    if not reset_during_decision:
+                        resume.set()
+                        self.assertTrue(await asyncio.wait_for(task, timeout=1))
+                    await self.confirm_lmem_reset()
+                    companion.store.observe(self.scope, "user2", "new", "fresh chat marker", time.time())
+                    resume.set()
+                    accepted = await asyncio.wait_for(task, timeout=1)
+                    if reset_during_decision:
+                        self.assertFalse(accepted)
+                        self.assertFalse(event.is_at_or_wake_command)
+                        self.assertTrue(companion.store.followup_ready(self.scope, time.time()))
+                    else:
+                        req = ProviderRequest(system_prompt="persona")
+                        await companion.inject(event, req)
+                        self.assertTrue(stopped)
+                        self.assertNotIn("fresh chat marker", req.system_prompt)
+                finally:
+                    companion.store.close()
+
+    async def test_response_dispatch_stops_reset_during_later_hook(self):
+        from astrbot.core.pipeline.context_utils import call_event_hook
+        from astrbot.core.star.star_handler import EventType, StarHandlerMetadata, star_handlers_registry
+
+        await self.observe_now(self.event("prior"))
+        event = self.event("trigger", addressed=True)
+        await self.observe_now(event)
+        req = ProviderRequest(system_prompt="persona")
+        await self.bot.inject(event, req)
+        self.assertIn("TOPIC_DATA_JSON", req.system_prompt)
+        event.trace = types.SimpleNamespace(record=Mock())
+        stopped = []
+        event.stop_event = lambda: stopped.append(True)
+        event.is_stopped = lambda: bool(stopped)
+
+        async def other_plugin(_event, response):
+            self.assertEqual(response.completion_text, "synthetic old answer")
+            await self.confirm_lmem_reset()
+
+        from dataclasses import replace
+
+        event_type = EventType.OnLLMResponseEvent
+        module = DeeparkTopicContext.__module__
+        registry = type(star_handlers_registry)()
+        for hook in (self.bot.guard_response, self.bot.guard_response_after_plugins):
+            registered = star_handlers_registry.get_handler_by_full_name(f"{module}_{hook.__name__}")
+            self.assertIsNotNone(registered)
+            registry.append(replace(registered, handler=hook))
+        registry.append(StarHandlerMetadata(event_type, "late_memory", "late_memory",
+                                            __name__, other_plugin, []))
+        hooks = registry.get_handlers_by_event_type(event_type, only_activated=False)
+        self.assertEqual([hook.handler for hook in hooks], [
+            self.bot.guard_response, other_plugin, self.bot.guard_response_after_plugins,
+        ])
+        response = LLMResponse(role="assistant", completion_text="synthetic old answer")
+        with patch.object(star_handlers_registry, "get_handlers_by_event_type", return_value=hooks):
+            self.assertTrue(await call_event_hook(event, event_type, response))
+        self.assertEqual(response.completion_text, "")
+        self.assertIsNone(response.result_chain)
+
+    async def test_sdk_result_decoration_drops_stale_answer_before_respond_stage(self):
+        from dataclasses import replace
+        from astrbot.api.event import MessageEventResult
+        from astrbot.core.pipeline.result_decorate.stage import ResultDecorateStage
+        from astrbot.core.star.star import star_map
+        from astrbot.core.star.star_handler import EventType, StarHandlerMetadata, star_handlers_registry
+
+        await self.observe_now(self.event("prior"))
+        event = self.event("trigger", addressed=True)
+        await self.observe_now(event)
+        request = ProviderRequest(system_prompt="persona")
+        await self.bot.inject(event, request)
+        self.assertIn("TOPIC_DATA_JSON", request.system_prompt)
+        result = MessageEventResult().message("synthetic answer")
+        stopped = False
+
+        def clear_result():
+            nonlocal result
+            result = None
+
+        def stop_event():
+            nonlocal stopped
+            stopped = True
+
+        event.get_result = lambda: result
+        event.clear_result = clear_result
+        event.stop_event = stop_event
+        event.is_stopped = lambda: stopped
+
+        async def decorate_late(_event):
+            self.assertIsNotNone(result)
+            await self.confirm_lmem_reset()
+
+        topic_module = DeeparkTopicContext.__module__
+        final_hook = star_handlers_registry.get_handler_by_full_name(
+            f"{topic_module}_guard_result_before_send"
+        )
+        self.assertIsNotNone(final_hook)
+        registry = type(star_handlers_registry)()
+        registry.append(replace(final_hook, handler=self.bot.guard_result_before_send))
+        registry.append(StarHandlerMetadata(EventType.OnDecoratingResultEvent,
+                                            "late_decoration", "late_decoration",
+                                            __name__, decorate_late, []))
+        hooks = registry.get_handlers_by_event_type(EventType.OnDecoratingResultEvent, only_activated=False)
+        stage = ResultDecorateStage()
+        stage.content_safe_check_reply = False
+        modules = {topic_module: types.SimpleNamespace(name="topic"),
+                   __name__: types.SimpleNamespace(name="test decorator")}
+        with patch.object(star_handlers_registry, "get_handlers_by_event_type", return_value=hooks), patch.dict(star_map, modules):
+            async for _ in stage.process(event):
+                pass
+        self.assertTrue(stopped)
+        self.assertIsNone(result)
+
     async def test_topic_request_respects_companion_history_permission(self):
         from unittest.mock import Mock
         companion = DeeparkCompanion.__new__(DeeparkCompanion)

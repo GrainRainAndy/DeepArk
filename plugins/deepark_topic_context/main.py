@@ -221,7 +221,9 @@ class DeeparkTopicContext(Star):
         if state.history_since is None or state.epoch != previous_epoch:
             state.history_since = time.time()
         event.set_extra("deepark_topic_addressed", addressed)
-        event.set_extra("deepark_topic_observed", (state, state.epoch))
+        token = (state, state.epoch)
+        event.set_extra("deepark_topic_observed", token)
+        event.set_extra("deepark_topic_observation_is_current", lambda: self.matches_epoch(scope, token))
         event.set_extra("deepark_topic_snapshot", lambda: self.snapshot(event))
         self.prune_deferred()
         if scope not in self.deferred and self.config.get("classifier_provider_id", "").strip():
@@ -339,15 +341,35 @@ class DeeparkTopicContext(Star):
         finally:
             # Fail closed even if SDK logs and ignores a failed hook.
             if not release:
-                response.completion_text = ""
-                response.tools_call_name = []
-                response.tools_call_args = []
-                response.tools_call_ids = []
-                response.tools_call_extra_content = {}
-                response.reasoning_content = None
-                response.reasoning_signature = None
-                response.result_chain = None
-                event.stop_event()
+                self.suppress_response(event, response)
+
+    @staticmethod
+    def suppress_response(event, response):
+        response.completion_text = ""
+        response.tools_call_name = []
+        response.tools_call_args = []
+        response.tools_call_ids = []
+        response.tools_call_extra_content = {}
+        response.reasoning_content = None
+        response.reasoning_signature = None
+        response.result_chain = None
+        event.stop_event()
+
+    @staticmethod
+    def reply_is_current(event):
+        check = event.get_extra("deepark_topic_reply_is_current", None)
+        return check is None or check()
+
+    @filter.on_llm_response(priority=-100001)
+    async def guard_response_after_plugins(self, event: AstrMessageEvent, response: LLMResponse):
+        if not self.reply_is_current(event):
+            self.suppress_response(event, response)
+
+    @filter.on_decorating_result(priority=-100001)
+    async def guard_result_before_send(self, event: AstrMessageEvent):
+        if not self.reply_is_current(event):
+            event.clear_result()
+            event.stop_event()
 
     async def terminate(self):
         tasks = [entry[2] for entry in self.deferred.values()]

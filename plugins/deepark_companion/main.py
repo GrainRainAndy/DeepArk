@@ -234,6 +234,9 @@ class DeeparkCompanion(Star):
     async def maybe_participate(self,event):
         scope=event.unified_msg_origin
         if self.config.get('dry_run',True) or scope in self.busy:return False
+        topic_is_current = getattr(event, 'get_extra', lambda *_: None)('deepark_topic_observation_is_current', None)
+        if topic_is_current is not None and not topic_is_current():
+            return False
         text=event.get_message_str().strip()
         if not safe_text(text,600) or len(text)>600:return False
         parts=event.message_obj.message
@@ -261,6 +264,8 @@ class DeeparkCompanion(Star):
             topic = await self.topic_snapshot(event)
             if not await self.allowed(scope,event.get_group_id()):return False
             if revision != self.store.revision(scope):return False
+            if topic_is_current is not None and not topic_is_current():
+                return False
             history=self.store.history(scope,time.time())
             if not history or any(x['subject']=='@bot' and x['at']>snapshot for x in history):return False
             snapshot=history[-1]['at']
@@ -283,6 +288,8 @@ class DeeparkCompanion(Star):
                 return False
             if not await self.allowed(scope,event.get_group_id()):return False
             if self.config.get('dry_run',True):return False
+            if topic_is_current is not None and not topic_is_current():
+                return False
             current=self.store.history(scope,time.time())
             if revision!=self.store.revision(scope) or not current or any(x['subject']=='@bot' and x['at']>snapshot for x in current):return False
             if action=='followup':
@@ -292,6 +299,8 @@ class DeeparkCompanion(Star):
                 if not self.config.get('proactive_enabled') or not self.store.reserve(scope,'interject',time.time()):return False
                 event.set_extra('deepark_interject',True)
             else:return False
+            if topic_is_current is not None:
+                event.set_extra('deepark_topic_reply_is_current', topic_is_current)
             logger.info('deepark participation accepted: %s',action)
             event.is_at_or_wake_command=True
             event.set_extra('deepark_participation_snapshot',snapshot)
@@ -334,7 +343,9 @@ class DeeparkCompanion(Star):
     async def inject(self, event: AstrMessageEvent, req: ProviderRequest):
         await self.inject_public_profile(event,req)
         topic = await self.topic_snapshot(event)
-        if event.get_group_id() and (event.get_extra('deepark_followup',False) or event.get_extra('deepark_interject',False)):
+        group = event.get_group_id()
+        implicit = group and (event.get_extra('deepark_followup', False) or event.get_extra('deepark_interject', False))
+        if implicit:
             if not self.participation_still_valid(event):
                 event.stop_event()
                 return
@@ -355,7 +366,14 @@ class DeeparkCompanion(Star):
                 allowed.update(self.config.get('admin_social_tools',[]))
             for tool in list(req.func_tool.tools):
                 if tool.name not in allowed:req.func_tool.remove_tool(tool.name)
-        if not event.get_group_id() or not await self.allowed(event.unified_msg_origin,event.get_group_id()):return
+        if not group:
+            return
+        authorized = await self.allowed(event.unified_msg_origin, group)
+        if implicit and not self.topic_reply_is_current(event):
+            event.stop_event()
+            return
+        if not authorized:
+            return
         scope,user=event.unified_msg_origin,str(event.get_sender_id())
         if topic:
             bots = self.topic_bot_history(self.store.history(scope, time.time()), topic)
@@ -479,10 +497,14 @@ class DeeparkCompanion(Star):
         generation=event.get_extra('deepark_generation',self.store.generation(scope,user))
         self.spawn(self.extract(scope,user,text[:600],generation))
 
+    @staticmethod
+    def topic_reply_is_current(event):
+        check = event.get_extra('deepark_topic_reply_is_current', None)
+        return check is None or check()
+
     def reserve_group_reply(self,event,response):
         # Check after response awaits, before any reservation or history write.
-        topic_is_current = event.get_extra('deepark_topic_reply_is_current', None)
-        if topic_is_current is not None and not topic_is_current():
+        if not self.topic_reply_is_current(event):
             self.suppress(event, response)
             return False
         if event.get_extra('deepark_reply_reserved',False):return True
@@ -494,6 +516,8 @@ class DeeparkCompanion(Star):
         return True
 
     def participation_still_valid(self,event):
+        if not self.topic_reply_is_current(event):
+            return False
         scope=event.unified_msg_origin
         if self.config.get('dry_run',True) or not self.config.get('enabled',True):return False
         row=self.store.db.execute('SELECT muted FROM sessions WHERE scope=?',(scope,)).fetchone()
