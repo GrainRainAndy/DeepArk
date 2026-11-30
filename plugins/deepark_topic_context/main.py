@@ -1,6 +1,7 @@
 """AstrBot adapter: in-memory observation and bounded request enrichment only."""
 import asyncio
 import json
+import sys
 import time
 from enum import Enum, auto
 
@@ -196,7 +197,10 @@ class DeeparkTopicContext(Star):
             plugin = star_map.get(handler.handler_module_path)
             if (plugin and plugin.name == "astrbot_plugin_livingmemory"
                     and handler.handler_name in {"forget", "reset"} and event.is_admin()):
-                self.forget(scope)
+                params = event.get_extra("handlers_parsed_params", {}).get(handler.handler_full_name, {})
+                doc_id = params.get("doc_id")
+                if handler.handler_name == "reset" or (type(doc_id) is int and doc_id >= 0):
+                    event.set_extra("deepark_topic_lmem_command", (handler.handler_module_path, handler.handler_name, doc_id))
                 return
         if command_handlers or text.startswith("/"):
             command = text.split()
@@ -222,12 +226,32 @@ class DeeparkTopicContext(Star):
 
     @filter.on_decorating_result(priority=100000)
     async def clear_confirmed_group_reset(self, event: AstrMessageEvent):
+        if not event.get_group_id() or event.get_extra("deepark_topic_reset_handled", False):
+            return
         # Native /reset and /new set this flag only after successful storage.
-        if (event.get_group_id()
-                and event.get_extra("_clean_group_context_session", False)
-                and not event.get_extra("deepark_topic_reset_handled", False)):
+        if (event.get_extra("_clean_group_context_session", False)
+                or self.livingmemory_command_succeeded(event)):
             self.forget(event.unified_msg_origin)
             event.set_extra("deepark_topic_reset_handled", True)
+
+    @staticmethod
+    def livingmemory_command_succeeded(event):
+        command = event.get_extra("deepark_topic_lmem_command", None)
+        if command is None:
+            return False
+        module_path, name, doc_id = command
+        # LivingMemory 2.7.3 exposes successful commands through localized
+        # results. Compare with its loaded translator, without importing it.
+        translate = getattr(sys.modules.get(module_path), "t", None)
+        result = event.get_result()
+        if not callable(translate) or result is None or len(result.chain) != 1:
+            return False
+        part = result.chain[0]
+        if not isinstance(part, Plain):
+            return False
+        key = f"{name}.success"
+        expected = translate(key, id=doc_id) if name == "forget" else translate(key)
+        return bool(expected and expected != key and part.text == expected)
 
     async def snapshot(self,event):
         if not await self.allowed(event):
@@ -239,6 +263,7 @@ class DeeparkTopicContext(Star):
         addressed=event.get_extra("deepark_topic_addressed",False)
         data = state.context(time.monotonic(), mid if addressed else None)
         data["history_since"] = state.history_since
+        data["cache_version"] = (state, state.epoch, state.revision)
         return data
 
     @filter.on_llm_request(priority=-100)
@@ -253,7 +278,10 @@ class DeeparkTopicContext(Star):
         mid=str(getattr(event.message_obj,"message_id","") or "")
         addressed=event.get_extra("deepark_topic_addressed",False)
         bot_token=event.get_extra("deepark_topic_bot_context",None)
-        bots=bot_token[1] if bot_token and bot_token[0] is req else []
+        bots = []
+        if (bot_token and len(bot_token) == 3 and bot_token[0] is req
+                and bot_token[1] == (state, state.epoch, state.revision)):
+            bots = bot_token[2]
         data=state.context(time.monotonic(),mid if addressed else None,sum(len(m['text']) for m in bots))
         data['recent_bot_messages']=bots
         data['unsolicited_companion']=bool(event.get_extra('deepark_followup',False) or event.get_extra('deepark_interject',False)) and not addressed
@@ -278,18 +306,29 @@ class DeeparkTopicContext(Star):
             return
         state, epoch = token
         scope = event.unified_msg_origin
-        authorized = await self.allowed(event)
-        if self.store.sessions.get(scope) is state and state.epoch == epoch:
-            if authorized:
-                return
-            self.forget(scope)
-        # Revoked/forgotten context must not leave through a delayed response.
-        response.completion_text=""
-        response.tools_call_name=[]
-        response.tools_call_args=[]
-        response.tools_call_ids=[]
-        response.result_chain=None
-        event.stop_event()
+        release = False
+        try:
+            if self.store.sessions.get(scope) is state and state.epoch == epoch:
+                authorized = await self.allowed(event)
+                if self.store.sessions.get(scope) is state and state.epoch == epoch:
+                    if authorized:
+                        release = True
+                    else:
+                        self.forget(scope)
+        except Exception as exc:
+            logger.warning("topic response authorization unavailable: %s", type(exc).__name__)
+        finally:
+            # Fail closed even if SDK logs and ignores a failed hook.
+            if not release:
+                response.completion_text = ""
+                response.tools_call_name = []
+                response.tools_call_args = []
+                response.tools_call_ids = []
+                response.tools_call_extra_content = {}
+                response.reasoning_content = None
+                response.reasoning_signature = None
+                response.result_chain = None
+                event.stop_event()
 
     async def terminate(self):
         tasks = [entry[2] for entry in self.deferred.values()]

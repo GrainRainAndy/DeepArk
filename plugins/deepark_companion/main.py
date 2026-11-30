@@ -359,7 +359,7 @@ class DeeparkCompanion(Star):
         scope,user=event.unified_msg_origin,str(event.get_sender_id())
         if topic:
             bots = self.topic_bot_history(self.store.history(scope, time.time()), topic)
-            event.set_extra('deepark_topic_bot_context', (req, bots))
+            event.set_extra('deepark_topic_bot_context', (req, topic.get('cache_version'), bots))
         if self.config.get('memory_backend')=='livingmemory':
             req.system_prompt+=self.news_context()
             event.set_extra('deepark_generation',self.store.generation(scope,user))

@@ -286,6 +286,9 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         handler.event_filters = [matcher, permit]
         if matcher.filter(event, {}) and permit.filter(event, {}):
             event.set_extra("activated_handlers", [handler])
+            event.set_extra("handlers_parsed_params", {
+                handler.handler_full_name: event.get_extra("parsed_params", {}),
+            })
             return module
         return None
 
@@ -308,20 +311,36 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         await self.observe_now(denied)
         self.assertIs(self.bot.store.sessions[self.scope], original)
 
-        async def dispatch(msg_id, raw, normalized, handler):
-            event = self.event(msg_id, raw, addressed=True)
+        import sys
+
+        def translate(key, **params):
+            messages = {"forget.success": "Deleted memory #{id}.", "reset.success": "Reset complete."}
+            return messages.get(key, key).format(**params)
+
+        async def dispatch(normalized, handler, result):
+            event = self.event("command", normalized, addressed=True)
             event.get_message_str = lambda: normalized
+            event.get_result = lambda: types.SimpleNamespace(chain=[Plain(text=result)])
             module = self.activate_lmem_command(event, handler)
             self.assertIsNotNone(module)
-            with patch.dict(star_map, {module: types.SimpleNamespace(name="astrbot_plugin_livingmemory")}):
+            mapping = {module: types.SimpleNamespace(name="astrbot_plugin_livingmemory")}
+            with patch.dict(star_map, mapping), patch.dict(sys.modules, {module: types.SimpleNamespace(t=translate)}):
+                state = self.bot.store.sessions[self.scope]
                 await self.observe_now(event)
+                self.assertIs(self.bot.store.sessions[self.scope], state)
+                await self.bot.clear_confirmed_group_reset(event)
 
-        await dispatch("status", "lmem status", "lmem status", "status")
+        await dispatch("lmem status", "status", "Status reported.")
+        await dispatch("lmem forget -1", "forget", "Invalid ID.")
+        await dispatch("lmem forget 7", "forget", "Memory #7 not found.")
+        await dispatch("lmem forget 7", "forget", "Deleted memory #8.")
+        await dispatch("lmem reset", "reset", "Service not ready.")
         self.assertEqual([m.id for m in original.messages], ["1"])
-        await dispatch("forget", "/lmem forget 7", "lmem forget 7", "forget")
+        self.assertIs(self.bot.store.sessions[self.scope], original)
+        await dispatch("lmem forget 7", "forget", "Deleted memory #7.")
         self.assertNotIn(self.scope, self.bot.store.sessions)
         await self.observe_now(self.event("next"))
-        await dispatch("reset", "lmem reset", "lmem reset", "reset")
+        await dispatch("lmem reset", "reset", "Reset complete.")
         self.assertNotIn(self.scope, self.bot.store.sessions)
 
     async def test_slow_classification_does_not_block_downstream_messages(self):
@@ -463,6 +482,54 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(response.result_chain)
         self.assertTrue(stopped)
 
+    async def test_response_hook_fails_closed_on_authorization_errors(self):
+        from astrbot.core.pipeline.context_utils import call_event_hook
+        from astrbot.core.star.star_handler import EventType, StarHandlerMetadata, star_handlers_registry
+
+        await self.observe_now(self.event("prior"))
+        event = self.event("current", addressed=True)
+        await self.observe_now(event)
+        req = ProviderRequest(system_prompt="persona")
+        await self.bot.inject(event, req)
+        stopped = False
+
+        def stop():
+            nonlocal stopped
+            stopped = True
+
+        event.stop_event = stop
+        event.is_stopped = lambda: stopped
+        event.trace = types.SimpleNamespace(record=Mock())
+        handler = StarHandlerMetadata(EventType.OnLLMResponseEvent, "topic_guard", "guard_response",
+                                      __name__, self.bot.guard_response, [])
+        async def approve_after_forget(_event):
+            self.bot.forget(self.scope)
+            return True
+
+        original = self.bot.store.sessions[self.scope]
+        for scenario in ("storage_error", "reset_during_check", "already_reset"):
+            with self.subTest(scenario=scenario):
+                stopped = False
+                response = LLMResponse(role="assistant", completion_text="revoked content",
+                                       reasoning_content="private reasoning", tools_call_name=["fake"])
+                if scenario != "already_reset":
+                    self.bot.store.sessions[self.scope] = original
+                permission_check = AsyncMock(side_effect=(
+                    approve_after_forget if scenario == "reset_during_check"
+                    else OSError("synthetic storage failure")
+                ))
+                with patch.object(self.bot, "allowed", permission_check), patch.object(
+                    star_handlers_registry, "get_handlers_by_event_type", return_value=[handler],
+                ):
+                    self.assertTrue(await call_event_hook(event, EventType.OnLLMResponseEvent, response))
+                if scenario == "already_reset":
+                    permission_check.assert_not_awaited()
+                else:
+                    permission_check.assert_awaited_once()
+                self.assertEqual(response.completion_text, "")
+                self.assertIsNone(response.reasoning_content)
+                self.assertEqual(response.tools_call_name, [])
+
     async def test_failed_classification_preserves_existing_prompt(self):
         started = asyncio.Event()
 
@@ -482,7 +549,8 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         await self.observe_now(self.event("prior"))
         e=self.event(); await self.observe_now(e)
         req=ProviderRequest(system_prompt='persona')
-        e.set_extra('deepark_topic_bot_context',(req,[{'subject':'@bot','text':'b'*300}]))
+        topic = await self.bot.snapshot(e)
+        e.set_extra('deepark_topic_bot_context',(req, topic["cache_version"], [{'subject':'@bot','text':'b'*300}]))
         await self.bot.inject(e,req)
         data=json.loads(req.system_prompt.split('TOPIC_DATA_JSON:\n')[1])
         self.assertEqual(data['recent_bot_messages'][0]['text'],'b'*300)
@@ -515,6 +583,44 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("previous conversation bot answer", req.system_prompt)
         self.assertEqual(req.system_prompt.count('TOPIC_DATA_JSON'),1)
         self.assertTrue(e.get_extra('enable_streaming') is False)
+
+    async def test_companion_staged_bot_reply_is_discarded_after_revision_or_reset(self):
+        from pathlib import Path
+        import tempfile
+        from plugins.deepark_companion.core import Store
+
+        with tempfile.TemporaryDirectory() as root:
+            companion = DeeparkCompanion.__new__(DeeparkCompanion)
+            companion.config = {"enabled": True, "memory_backend": "livingmemory"}
+            companion.context = self.bot.context
+            companion.news_context = lambda: ""
+            companion.store = Store(Path(root) / "test.db")
+            try:
+                for reset in (False, True):
+                    with self.subTest(reset=reset):
+                        self.bot.forget(self.scope)
+                        self.bot.probes = ProbeSchedule()
+                        await self.observe_now(self.event("before", "synthetic topic"))
+                        companion.store.record_bot(self.scope, "stale bot reply", time.time())
+                        event = self.event("trigger", "synthetic question", addressed=True)
+                        await self.observe_now(event)
+                        req = ProviderRequest(system_prompt="persona")
+                        await companion.inject(event, req)
+                        self.assertIsNotNone(event.get_extra("deepark_topic_bot_context"))
+                        if reset:
+                            command = self.event("reset", "/reset")
+                            command.set_extra("_clean_group_context_session", True)
+                            await self.bot.clear_confirmed_group_reset(command)
+                            self.bot.probes = ProbeSchedule()
+                            await self.observe_now(self.event("new", "synthetic new topic"))
+                        else:
+                            await self.bot.observe(self.event("later", "synthetic follow-up"))
+                        await self.bot.inject(event, req)
+                        self.assertIn("TOPIC_DATA_JSON", req.system_prompt)
+                        data = json.loads(req.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
+                        self.assertEqual(data["recent_bot_messages"], [])
+            finally:
+                companion.store.close()
 
     async def test_topic_request_respects_companion_history_permission(self):
         from unittest.mock import Mock

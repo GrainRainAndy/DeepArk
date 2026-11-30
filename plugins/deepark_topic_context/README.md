@@ -77,10 +77,12 @@ final language-model behavior is not a deterministic guarantee. Companion owns
 send and participation decisions. Delayed classification
 updates the cache for future replies. Successful AstrBot `/reset` and `/new`
 commands clear the transient topic cache and cancel pending classifier work.
-The cache also clears for `/deepark 忘记...` and SDK-authorized LivingMemory
-`forget <id>` or `reset` commands, including when invoked by mentioning the bot.
-LivingMemory queries leave the topic cache in place. The companion bridge
-shares bot replies recorded during the current topic cache only.
+The cache also clears for `/deepark 忘记...` and for successful SDK-authorized
+LivingMemory `forget <id>` or `reset` commands, including mentions of the bot.
+The LivingMemory 2.7.3 bridge confirms success against its loaded translator.
+Failed commands and queries preserve the cache.
+Companion bot replies staged for a request are used only for that cache version.
+A revoked cache or a failed authorization check blocks topic-enriched responses.
 
 ## Offline acceptance
 
