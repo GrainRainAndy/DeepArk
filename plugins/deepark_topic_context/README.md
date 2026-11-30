@@ -1,6 +1,8 @@
 # DeepArk Topic Context v0.1.0
 
-Status: development candidate; not installed or enabled in production.
+Status: released to production on 2026-11-30 from `554f84c`. The initial
+installation used the disabled defaults. Production configuration controls
+activation and authorized group sessions.
 Target: AstrBot 4.29.3 / Python 3.12.15.
 
 ## Behavior
@@ -109,9 +111,9 @@ manual inspection. Record `git rev-parse HEAD` with actual results.
 ## Adoption and rollback
 
 User acceptance and code review precede merging and any separately authorized
-release. The plugin is added under its own production plugin directory only during
-that release; the companion source change must come from the same reviewed commit.
+release. Install the topic plugin in `astrbot_plugin_deepark_topic_context` and use
+the companion source from the same reviewed commit.
 Keep code/config backups separate from data. No database migration is introduced.
 For a later rollback, disable/remove the new plugin and restore the affected
 companion code/config from the release backup; do not restore chat databases.
-No deployment, restart, real-model benchmark or live QQ validation is included here.
+The release checks covered startup and plugin loading. Live QQ acceptance requires a separate verification window.

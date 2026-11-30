@@ -1,12 +1,13 @@
 # 当前运行与运维
 
-运行目录与 AstrBot 挂载核对于 2026-11-29。历史配置和回滚记录以各项标注日期为准。开发流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)，历史操作见 [历史运维](history/HISTORICAL_OPERATIONS.md)。
+最近发布核对于 2026-11-30。历史配置和回滚记录以各项标注日期为准。开发流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)，历史操作见 [历史运维](history/HISTORICAL_OPERATIONS.md)。
 
 ## 当前生产
 
 - 使用各自已配置的 SSH 入口。本次通过 `ssh zcDeepArk` 核对。
 - 运行中的 `astrbot` 使用 `/srv/deepark/astrbot.yml`，宿主机 `/srv/deepark/data` 挂载到容器内 `/AstrBot/data`。
-- 自研插件 `/srv/deepark/data/plugins/astrbot_plugin_deepark_companion` 为 v0.6.0。上次比对时，12 个仓库源码、schema 和元数据文件与 `c19ac3a` 逐字节相同。
+- companion v0.6.0 和话题上下文插件 v0.1.0 使用发布提交 `554f84c` 的源码。线上目录分别是 `/srv/deepark/data/plugins/astrbot_plugin_deepark_companion` 和 `/srv/deepark/data/plugins/astrbot_plugin_deepark_topic_context`。
+- 话题插件使用独立配置 `/srv/deepark/data/config/astrbot_plugin_deepark_topic_context_config.json`。初次安装保持默认禁用，启用须指定授权群和已接入的聊天 Provider。发布校验通过了安装文件校验值、插件加载和 WebUI HTTP 检查。OneBot 端口已监听，发布前后均未观测到活动连接。
 - 配置文件位于 `/srv/deepark/data/config/astrbot_plugin_deepark_companion_config.json`。2026-10-28 核对到 `enabled=true`、`proactive_enabled=true`、`dry_run=false`、`auto_memory=false`。2026-10-28 起群授权直接读取各会话有效 AstrBot 配置的 `platform_settings.id_whitelist`，取消独立 `allow_groups`；当时两个群（含测试群）获得授权。每次检查重新读取，增删白名单随有效配置立即生效。关闭白名单总开关不会使 companion 向所有群开放；仍要求显式群条目，空列表拒绝全部群。私聊及其他平台 UMO 不授权当前群。
 - 群参与的规则见 [GROUP_PARTICIPATION.md](features/GROUP_PARTICIPATION.md)。不要继续使用旧记录的“群未授权、主动关闭”描述。
 - LivingMemory 是普通长期记忆入口；companion 保留公开资料层及节奏管理。资料撤回与 LivingMemory 软归档不等于删除所有原始历史/备份。
