@@ -180,6 +180,8 @@ class DeeparkTopicContext(Star):
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=120)
     async def observe(self,event: AstrMessageEvent):
         scope=event.unified_msg_origin
+        if event.get_extra("deepark_topic_observed", None) is not None:
+            return
         if not await self.allowed(event):
             self.forget(scope)
             return
@@ -210,16 +212,19 @@ class DeeparkTopicContext(Star):
         mid=str(getattr(event.message_obj,"message_id","") or "")
         if not mid or not text:return
         addressed=bool(event.is_at_or_wake_command or any(isinstance(p,At) and str(p.qq)==str(event.get_self_id()) for p in parts))
-        event.set_extra("deepark_topic_addressed",addressed)
-        event.set_extra("deepark_topic_snapshot",lambda: self.snapshot(event))
         now=time.monotonic()
         state=self.store.get(scope,now)
         previous_epoch = state.epoch
         accepted = state.observe(mid,str(event.get_sender_id()),text,now,addressed)
-        if accepted and (state.history_since is None or state.epoch != previous_epoch):
+        if not accepted:
+            return
+        if state.history_since is None or state.epoch != previous_epoch:
             state.history_since = time.time()
+        event.set_extra("deepark_topic_addressed", addressed)
+        event.set_extra("deepark_topic_observed", (state, state.epoch))
+        event.set_extra("deepark_topic_snapshot", lambda: self.snapshot(event))
         self.prune_deferred()
-        if accepted and scope not in self.deferred and self.config.get("classifier_provider_id", "").strip():
+        if scope not in self.deferred and self.config.get("classifier_provider_id", "").strip():
             epoch = state.epoch
             task = asyncio.create_task(self.classify_later(event, state, epoch))
             self.deferred[scope] = (state, epoch, task)
@@ -253,11 +258,27 @@ class DeeparkTopicContext(Star):
         expected = translate(key, id=doc_id) if name == "forget" else translate(key)
         return bool(expected and expected != key and part.text == expected)
 
-    async def snapshot(self,event):
-        if not await self.allowed(event):
-            self.forget(event.unified_msg_origin)
+    def matches_epoch(self, scope, token):
+        if token is None:
+            return False
+        state, epoch = token
+        return self.store.sessions.get(scope) is state and state.epoch == epoch
+
+    async def authorized_observed_state(self, event):
+        scope = event.unified_msg_origin
+        token = event.get_extra("deepark_topic_observed", None)
+        if not self.matches_epoch(scope, token):
             return None
-        state=self.store.sessions.get(event.unified_msg_origin)
+        authorized = await self.allowed(event)
+        if not self.matches_epoch(scope, token):
+            return None
+        if authorized:
+            return token[0]
+        self.forget(scope)
+        return None
+
+    async def snapshot(self,event):
+        state = await self.authorized_observed_state(event)
         if state is None:return None
         mid=str(getattr(event.message_obj,"message_id","") or "")
         addressed=event.get_extra("deepark_topic_addressed",False)
@@ -268,12 +289,8 @@ class DeeparkTopicContext(Star):
 
     @filter.on_llm_request(priority=-100)
     async def inject(self,event: AstrMessageEvent,req: ProviderRequest):
-        scope=event.unified_msg_origin
-        if not await self.allowed(event):
-            self.forget(scope)
-            return
         if event.get_extra("deepark_topic_injected",None) is req:return
-        state=self.store.sessions.get(scope)
+        state = await self.authorized_observed_state(event)
         if state is None:return
         mid=str(getattr(event.message_obj,"message_id","") or "")
         addressed=event.get_extra("deepark_topic_addressed",False)
@@ -297,20 +314,22 @@ class DeeparkTopicContext(Star):
         req.func_tool = ReadOnlyToolSet(tools=[])
         # Keep existing tool result history intact.
         event.set_extra("deepark_topic_injected",req)
-        event.set_extra("deepark_topic_state",(state, state.epoch))
+        token = (state, state.epoch)
+        scope = event.unified_msg_origin
+        event.set_extra("deepark_topic_state", token)
+        event.set_extra("deepark_topic_reply_is_current", lambda: self.matches_epoch(scope, token))
 
     @filter.on_llm_response(priority=100001)
     async def guard_response(self,event: AstrMessageEvent,response: LLMResponse):
         token = event.get_extra("deepark_topic_state", None)
         if token is None:
             return
-        state, epoch = token
         scope = event.unified_msg_origin
         release = False
         try:
-            if self.store.sessions.get(scope) is state and state.epoch == epoch:
+            if self.matches_epoch(scope, token):
                 authorized = await self.allowed(event)
-                if self.store.sessions.get(scope) is state and state.epoch == epoch:
+                if self.matches_epoch(scope, token):
                     if authorized:
                         release = True
                     else:

@@ -480,6 +480,11 @@ class DeeparkCompanion(Star):
         self.spawn(self.extract(scope,user,text[:600],generation))
 
     def reserve_group_reply(self,event,response):
+        # Check after response awaits, before any reservation or history write.
+        topic_is_current = event.get_extra('deepark_topic_reply_is_current', None)
+        if topic_is_current is not None and not topic_is_current():
+            self.suppress(event, response)
+            return False
         if event.get_extra('deepark_reply_reserved',False):return True
         if not self.store.reserve_reply(event.unified_msg_origin,time.time()):
             logger.info('deepark participation skip: reply_hourly_budget')

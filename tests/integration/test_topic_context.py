@@ -292,6 +292,21 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
             return module
         return None
 
+    async def confirm_lmem_reset(self):
+        import sys
+        from astrbot.core.star.star import star_map
+
+        command = self.event("lmem-reset", "lmem reset", addressed=True)
+        command.get_message_str = lambda: "lmem reset"
+        command.get_result = lambda: types.SimpleNamespace(chain=[Plain(text="Reset complete.")])
+        module = self.activate_lmem_command(command, "reset")
+        self.assertIsNotNone(module)
+        plugin = types.SimpleNamespace(name="astrbot_plugin_livingmemory")
+        loaded = types.SimpleNamespace(t=lambda key: "Reset complete." if key == "reset.success" else key)
+        with patch.dict(star_map, {module: plugin}), patch.dict(sys.modules, {module: loaded}):
+            await self.bot.observe(command)
+            await self.bot.clear_confirmed_group_reset(command)
+
     async def test_read_only_livingmemory_commands_preserve_topic(self):
         await self.observe_now(self.event())
         original = self.bot.store.sessions[self.scope]
@@ -420,6 +435,8 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
                         state.apply(json.dumps({"messages": [
                             {"id": msg_id, "topic": "game", "relation": "main"},
                         ]}), [msg_id], now)
+                        self.bot.config["classifier_provider_id"] = ""
+                        await self.bot.observe(event)
                     req = ProviderRequest(prompt="synthetic question", system_prompt="persona",
                                           func_tool=shared_tools)
                     if action == "control":
@@ -608,19 +625,99 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
                         await companion.inject(event, req)
                         self.assertIsNotNone(event.get_extra("deepark_topic_bot_context"))
                         if reset:
-                            command = self.event("reset", "/reset")
-                            command.set_extra("_clean_group_context_session", True)
-                            await self.bot.clear_confirmed_group_reset(command)
+                            await self.confirm_lmem_reset()
+                            self.assertNotIn(self.scope, self.bot.store.sessions)
                             self.bot.probes = ProbeSchedule()
-                            await self.observe_now(self.event("new", "synthetic new topic"))
+                            await self.observe_now(self.event("new", "fresh conversation marker"))
                         else:
-                            await self.bot.observe(self.event("later", "synthetic follow-up"))
+                            await self.bot.observe(self.event("later", "same epoch follow-up marker"))
                         await self.bot.inject(event, req)
-                        self.assertIn("TOPIC_DATA_JSON", req.system_prompt)
-                        data = json.loads(req.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
-                        self.assertEqual(data["recent_bot_messages"], [])
+                        if reset:
+                            self.assertNotIn("TOPIC_DATA_JSON", req.system_prompt)
+                            self.assertNotIn("fresh conversation marker", req.system_prompt)
+                            self.assertIsNone(await self.bot.snapshot(event))
+                        else:
+                            data = json.loads(req.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
+                            self.assertEqual(data["recent_bot_messages"], [])
+                            self.assertTrue(any(m["text"] == "same epoch follow-up marker"
+                                                for m in data["messages"]))
             finally:
                 companion.store.close()
+
+    async def test_injection_rechecks_observed_epoch_after_waiting_for_permission(self):
+        await self.observe_now(self.event("prior"))
+        old = self.event("old", "synthetic old question", addressed=True)
+        await self.observe_now(old)
+        allowed = self.bot.allowed
+
+        async def authorize(event):
+            if event is old:
+                await self.confirm_lmem_reset()
+                self.bot.probes = ProbeSchedule()
+                await self.observe_now(self.event("new", "synthetic fresh topic"))
+                return False
+            return await allowed(event)
+
+        req = ProviderRequest(system_prompt="persona")
+        with patch.object(self.bot, "allowed", authorize):
+            await self.bot.inject(old, req)
+        self.assertEqual(req.system_prompt, "persona")
+        self.assertEqual([m.id for m in self.bot.store.sessions[self.scope].messages], ["new"])
+
+    async def test_companion_checks_topic_epoch_before_reservation_and_history(self):
+        from pathlib import Path
+        import tempfile
+        from plugins.deepark_companion.core import Store
+
+        for reset in (False, True):
+            with self.subTest(reset=reset), tempfile.TemporaryDirectory() as root:
+                self.bot.forget(self.scope)
+                self.bot.probes = ProbeSchedule()
+                companion = DeeparkCompanion.__new__(DeeparkCompanion)
+                companion.config = {"enabled": True, "memory_backend": "livingmemory"}
+                companion.context = self.bot.context
+                companion.news_context = lambda: ""
+                companion.store = Store(Path(root) / "test.db")
+                started = asyncio.Event()
+                resume = asyncio.Event()
+
+                async def output_allowed(_scope, _text):
+                    started.set()
+                    await resume.wait()
+                    return True
+
+                companion.output_allowed = output_allowed
+                stopped = []
+                event = self.event("trigger", "synthetic question", addressed=True)
+                event.stop_event = lambda: stopped.append(True)
+                event.get_message_str = lambda: "synthetic question"
+                await self.observe_now(self.event("prior", "synthetic topic"))
+                await self.observe_now(event)
+                request = ProviderRequest(system_prompt="persona")
+                await companion.inject(event, request)
+                await self.bot.inject(event, request)
+                self.assertIn("TOPIC_DATA_JSON", request.system_prompt)
+                response = LLMResponse(role="assistant", completion_text="synthetic model reply")
+                await self.bot.guard_response(event, response)
+                self.assertEqual(response.completion_text, "synthetic model reply")
+                task = asyncio.create_task(companion.after_response(event, response))
+                try:
+                    await asyncio.wait_for(started.wait(), timeout=1)
+                    if reset:
+                        await self.confirm_lmem_reset()
+                    else:
+                        await self.bot.observe(self.event("later", "same epoch follow-up"))
+                finally:
+                    resume.set()
+                    try:
+                        await asyncio.wait_for(task, timeout=1)
+                    finally:
+                        rows = companion.store.history(self.scope, time.time())
+                        companion.store.close()
+                self.assertEqual(bool(stopped), reset)
+                self.assertEqual(bool(response.completion_text), not reset)
+                self.assertEqual(event.get_extra("deepark_reply_reserved", False), not reset)
+                self.assertEqual(any(row["text"] == "synthetic model reply" for row in rows), not reset)
 
     async def test_topic_request_respects_companion_history_permission(self):
         from unittest.mock import Mock

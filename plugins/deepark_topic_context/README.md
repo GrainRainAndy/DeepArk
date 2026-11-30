@@ -81,8 +81,12 @@ The cache also clears for `/deepark 忘记...` and for successful SDK-authorized
 LivingMemory `forget <id>` or `reset` commands, including mentions of the bot.
 The LivingMemory 2.7.3 bridge confirms success against its loaded translator.
 Failed commands and queries preserve the cache.
-Companion bot replies staged for a request are used only for that cache version.
+Requests can use new messages from the topic epoch observed on arrival.
+A request skips topic enrichment if a reset replaces that epoch. Companion bot
+replies staged for a request are used only for the specific cache version.
 A revoked cache or a failed authorization check blocks topic-enriched responses.
+Companion rechecks the topic epoch after its async checks and before reserving
+reply quota or saving bot history.
 
 ## Offline acceptance
 
