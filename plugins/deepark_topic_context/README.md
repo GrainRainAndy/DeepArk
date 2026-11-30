@@ -1,0 +1,117 @@
+# DeepArk Topic Context v0.1.0
+
+Status: development candidate; not installed or enabled in production.
+Target: AstrBot 4.29.3 / Python 3.12.15.
+
+## Behavior
+
+The semantic classifier labels bounded batches as main, candidate, aside or noise.
+Only validated responses for observed message IDs can update state. Topic labels
+are model hypotheses, not facts. New topics normally require 3 supporting messages
+from at least 2 people, or 4 from one person, within a 120-second evidence window
+and at least 60% of the last 6 classifications. Busy main discussions require one
+additional supporting message. A candidate label expires when its last supporting
+vote leaves either window. The message can still be used as an aside or an explicit
+request while it remains in context. Only current supporting votes enter the
+new main thread when a switch is confirmed. A single explicit mention does not
+switch topics.
+
+Main-topic participant count and message rate determine a heuristic idle tolerance
+(90-900 seconds), context text budget (1200-6000 characters), and aside allocation.
+These are bounded heuristics, not statistically calibrated duration predictions.
+Short asides remain in a reserved part of the context; explicit requests get first
+priority. Matching an earlier aside to the main discussion is the classifier's job.
+
+The topic cache applies the companion sensitive-text rules before accepting a message.
+Per-message input is capped at 1000 characters; at most 96 messages per session,
+8 pending messages per classifier call from the evidence window, and 16 recent
+classified context messages.
+Overflow pending messages become asides rather than being replayed as old switches.
+The cache has a configurable LRU bound (default 64, hard maximum 256 sessions) and
+lazy expiry after 30 idle minutes. Nothing is persisted; restart loses this cache.
+
+Classifier calls use an explicitly configured provider, at most once per 10 seconds
+per group by default, 60/hour per group and a hard global 120/hour. Calls may start back-to-back across different groups within a burst of three.
+Group and global budgets both refill steadily (defaults: one call per 60 and
+30 seconds respectively) and enforce their rolling hourly caps. The group gap
+still applies within a burst. Groups eligible for their own budget share global
+slots in order of first waiting request. A later arrival may use spare capacity
+when earlier waiters have had no eligible demand for 15 seconds. A group can
+return to its previous place within two minutes. When recent pending messages
+can support a switch (at least two pending, or one with a live candidate),
+the plugin retries after a short delay. Retries check permission again and obey
+the same provider concurrency and quota limits. On expiry of the main topic,
+the next message starts a fresh topic epoch and retains call history. Results from
+older epochs are discarded. Two calls can run concurrently, each with a five-second
+timeout. The message handler queues classification without waiting for the model.
+A timeout or invalid result can be retried while pending evidence is fresh and
+the existing limits permit a call.
+No classifier calls occur with default settings. Enabled real use can incur model
+costs; this delivery only tests a fake provider. Semantic accuracy needs separately
+agreed model evaluation; fake-provider tests verify mechanics, not model accuracy.
+
+## Configuration and integration
+
+`enabled=false`, `allowed_sessions=[]`, `classifier_provider_id=""` by default.
+Enable only in an approved environment, supply exact group UMOs and the configured
+classifier provider ID. AstrBot native group whitelist, provider, session and plugin
+permissions must also allow access. Direct @/wake status is captured before
+companion turns an unsolicited message into a wake event.
+
+The bridge shares recent bot replies only after companion authorizes the group.
+The optional companion bridge supplies dynamic context to participation decisions
+and removes duplicate companion human-history injection when a topic snapshot is
+available. Without the new plugin, without an established topic, or on bridge
+failure, the original companion path remains. It does not alter companion budgets,
+permission gates, bot-reply freshness checks, output checks, or outbound transport.
+Requests enriched by the topic plugin have an empty tool set so withdrawn
+topic context cannot reach a write-capable tool through the SDK loop.
+When the current message is the only available context, the plugin skips
+enrichment and preserves the configured tools.
+Other plugins and SDK tool-call histories retain their own context ownership; this
+plugin does not claim to bound the entire model request or all plugins' memory.
+
+The final prompt adapts the response to the topic while preserving persona and
+sender identity. It requests silence for unrelated unsolicited interruptions;
+final language-model behavior is not a deterministic guarantee. Companion owns
+send and participation decisions. Delayed classification
+updates the cache for future replies. Successful AstrBot `/reset` and `/new`
+commands clear the transient topic cache and cancel pending classifier work.
+The cache also clears for `/deepark 忘记...` and for successful SDK-authorized
+LivingMemory `forget <id>` or `reset` commands, including mentions of the bot.
+The LivingMemory 2.7.3 bridge confirms success against its loaded translator.
+Failed commands and queries preserve the cache.
+Requests can use new messages from the topic epoch observed on arrival.
+A request skips topic enrichment if a reset replaces that epoch. Companion bot
+replies staged for a request are used only for the specific cache version.
+A revoked cache or a failed authorization check blocks topic-enriched responses.
+Companion rechecks the topic epoch after its async checks and before reserving
+reply quota or saving bot history. Follow-up and interjection decisions recheck
+the observed epoch before waking the bot and before loading fallback history.
+Late response and pre-send result hooks suppress replies invalidated by a
+reset during other plugins' async work.
+
+## Offline acceptance
+
+From the checkout root using the isolated Python environment:
+
+```sh
+python3 -m unittest discover -s tests/unit -v
+python -m unittest discover -s tests/integration -t . -v
+git diff --check
+```
+
+The integration suite requires the real SDK but mocks providers and transport.
+Do not start AstrBot, connect NapCat, mount production data, or copy credentials.
+Use the synthetic replay tool described in docs/features/TOPIC_CONTEXT.md for
+manual inspection. Record `git rev-parse HEAD` with actual results.
+
+## Adoption and rollback
+
+User acceptance and code review precede merging and any separately authorized
+release. The plugin is added under its own production plugin directory only during
+that release; the companion source change must come from the same reviewed commit.
+Keep code/config backups separate from data. No database migration is introduced.
+For a later rollback, disable/remove the new plugin and restore the affected
+companion code/config from the release backup; do not restore chat databases.
+No deployment, restart, real-model benchmark or live QQ validation is included here.
