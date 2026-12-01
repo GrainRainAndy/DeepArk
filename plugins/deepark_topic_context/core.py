@@ -6,6 +6,7 @@ import re
 
 
 EVIDENCE_SECONDS = 120
+MAX_MESSAGE_CHARS = 1000
 ACTIVE_WAITER_SECONDS = 15
 WAITER_TTL_SECONDS = 120
 
@@ -22,6 +23,7 @@ class Message:
     addressed: bool = False
     topic: str = ""
     relation: str = "unknown"
+    awaiting_image: bool = False
 
 
 class ProbeSchedule:
@@ -90,8 +92,8 @@ class TopicState:
         self.epoch = 0
         self.revision = 0
 
-    def observe(self, mid, sender, text, now, addressed=False):
-        if not mid or not text.strip() or SENSITIVE.search(text):
+    def observe(self, mid, sender, text, now, addressed=False, *, awaiting_image=False):
+        if not mid or (not text.strip() and not awaiting_image) or SENSITIVE.search(text):
             return False
         if any(m.id == mid for m in self.messages):
             return False
@@ -100,10 +102,29 @@ class TopicState:
             self.topic = ""
             self.votes.clear()
             self.messages.clear()
-        self.messages.append(Message(str(mid), str(sender), text[:1000], now, addressed))
+        self.messages.append(Message(
+            str(mid), str(sender), text[:MAX_MESSAGE_CHARS], now, addressed,
+            awaiting_image=awaiting_image,
+        ))
         self.last_seen = now
         self.revision += 1
         return True
+
+    def finish_image(self, message, image_text):
+        if not any(row is message for row in self.messages):
+            return ""
+        message.awaiting_image = False
+        if image_text:
+            available = MAX_MESSAGE_CHARS - len(image_text) - 1
+            combined = f"{message.text[:available]}\n{image_text}" if message.text else image_text
+            if SENSITIVE.search(combined):
+                image_text = ""
+            else:
+                message.text = combined
+        if not message.text:
+            self.messages.remove(message)
+        self.revision += 1
+        return image_text
 
     def metrics(self, now):
         rows = [m for m in self.messages if m.topic == self.topic and m.relation == "main" and now-m.at <= 300]
@@ -117,9 +138,17 @@ class TopicState:
                 "estimated_idle_seconds": round(lifetime), "context_chars": budget,
                 "aside_weight": round(max(.1, .5/(1+people*.25+rate*.1)),2)}
 
+    def ready_messages(self):
+        # Keep votes in message order even when a later text arrives during recognition.
+        for message in self.messages:
+            if message.awaiting_image:
+                break
+            if message.relation == "unknown":
+                yield message
+
     def pending(self, now=None):
         now = self.last_seen if now is None else now
-        waiting = [m for m in self.messages if m.relation == "unknown"]
+        waiting = list(self.ready_messages())
         batch = [m for m in waiting if now - m.at <= EVIDENCE_SECONDS][-8:]
         for message in waiting:
             if message not in batch:
@@ -135,8 +164,7 @@ class TopicState:
 
     def should_defer(self, now):
         pending_count = sum(
-            message.relation == "unknown" and now - message.at <= EVIDENCE_SECONDS
-            for message in self.messages
+            now - message.at <= EVIDENCE_SECONDS for message in self.ready_messages()
         )
         return pending_count >= 2 or (pending_count == 1 and bool(self.candidate_at(now)))
 
@@ -209,8 +237,8 @@ class TopicState:
         metrics["estimated_remaining_seconds"] = max(0,round(self.idle_until-now)) if active else 0
         main = [m for m in self.messages if active and m.topic == self.topic and m.relation == "main"]
         # Asides remain available; current explicit request gets a separate priority lane.
-        other = [m for m in self.messages if m not in main and now-m.at<=180][-4:]
-        focus = next((m for m in self.messages if m.id==addressed_id),None)
+        other = [m for m in self.messages if m.text and m not in main and now-m.at<=180][-4:]
+        focus = next((m for m in self.messages if m.text and m.id==addressed_id),None)
         cap = max(300, metrics["context_chars"]-max(0,reserve_chars))
         selected, used = [], 0
         aside_cap = max(200, int(cap*metrics["aside_weight"]))

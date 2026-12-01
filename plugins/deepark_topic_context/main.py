@@ -18,7 +18,6 @@ from astrbot.core.star.star import star_map
 from .core import ProbeSchedule, SENSITIVE, TopicStore
 
 DEFERRED_POLL_SECONDS = 5
-MAX_TOPIC_TEXT = 1000
 MAX_IMAGE_DESCRIPTION = 360
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 
@@ -140,12 +139,12 @@ class DeeparkTopicContext(Star):
                     return
                 if self.store.sessions.get(scope) is not state or state.epoch != epoch:
                     return
-                latest = state.messages[-1]
+                revision = state.revision
                 result = await self.classify(event, state)
                 if result is ProbeResult.DONE:
                     return
                 if result is ProbeResult.APPLIED:
-                    if state.messages[-1] is latest:
+                    if state.revision == revision + 1:
                         return
                     retry_pending = False
                 elif result is ProbeResult.RETRY:
@@ -198,7 +197,7 @@ class DeeparkTopicContext(Star):
             self.inflight.discard(key)
         return ProbeResult.RETRY
 
-    async def describe_images(self, scope, provider_id, images):
+    def reserve_images(self, scope, images):
         paths = []
         for image in images:
             # AstrBot preprocesses image components before calling listeners.
@@ -217,13 +216,16 @@ class DeeparkTopicContext(Star):
                 if len(paths) == 2:
                     break
         if not paths or self.image_slots.locked():
-            return ""
+            return []
         if not self.image_probes.reserve(
             scope, time.monotonic(),
             bounded(self.config, "probe_interval_seconds", 10, 5, 120),
             bounded(self.config, "probes_per_hour", 60, 1, 120),
         ):
-            return ""
+            return []
+        return paths
+
+    async def describe_images(self, provider_id, paths):
         try:
             async with self.image_slots:
                 response = await asyncio.wait_for(self.context.llm_generate(
@@ -280,39 +282,56 @@ class DeeparkTopicContext(Star):
         if not mid or (not text and not images):
             return
         addressed=bool(event.is_at_or_wake_command or any(isinstance(p,At) and str(p.qq)==str(event.get_self_id()) for p in parts))
-        now=time.monotonic()
-        state=self.store.get(scope,now)
+        now = time.monotonic()
+        received_at = time.time()
+        state = self.store.get(scope, now)
         previous_epoch = state.epoch
-        image_text = ""
-        if images and not SENSITIVE.search(text) and not any(m.id == mid for m in state.messages):
-            description = await self.describe_images(scope, image_provider, images)
-            if not self.matches_epoch(scope, (state, previous_epoch)):
-                return
-            authorized = await self.allowed(event)
-            if not self.matches_epoch(scope, (state, previous_epoch)):
-                return
-            if not authorized:
-                self.forget(scope)
-                return
-            if description:
-                image_text = f"[图片内容] {description}"
-                available = MAX_TOPIC_TEXT - len(image_text) - 1
-                text = f"{text[:available]}\n{image_text}" if text else image_text
-            now = time.monotonic()
-        accepted = state.observe(mid,str(event.get_sender_id()),text,now,addressed)
-        if not accepted:
+        if any(message.id == mid for message in state.messages):
             return
+        paths = self.reserve_images(scope, images) if images and not SENSITIVE.search(text) else []
+        if not state.observe(mid, str(event.get_sender_id()), text, now, addressed, awaiting_image=bool(paths)):
+            return
+        message = state.messages[-1]
         if state.history_since is None or state.epoch != previous_epoch:
-            state.history_since = time.time()
+            state.history_since = received_at
+        token = (state, state.epoch)
+        event.set_extra("deepark_topic_observation_is_current", lambda: self.matches_epoch(scope, token))
+        self.prune_deferred()
+
+        image_text = ""
+        try:
+            if paths:
+                event.set_extra("deepark_topic_received_at", received_at)
+                description = await self.describe_images(image_provider, paths)
+                if not self.matches_epoch(scope, token):
+                    event.should_call_llm(True)
+                    return
+                authorized = await self.allowed(event)
+                if not self.matches_epoch(scope, token):
+                    event.should_call_llm(True)
+                    return
+                if not authorized:
+                    self.forget(scope)
+                    return
+                if description:
+                    image_text = f"[图片内容] {description}"
+        finally:
+            if self.matches_epoch(scope, token):
+                if paths:
+                    image_text = state.finish_image(message, image_text)
+                self.schedule_classification(event, state)
+
+        if not message.text or not any(row is message for row in state.messages):
+            return
         if image_text:
             event.set_extra("deepark_topic_image_text", image_text)
         event.set_extra("deepark_topic_addressed", addressed)
-        token = (state, state.epoch)
         event.set_extra("deepark_topic_observed", token)
-        event.set_extra("deepark_topic_observation_is_current", lambda: self.matches_epoch(scope, token))
         event.set_extra("deepark_topic_snapshot", lambda: self.snapshot(event))
-        self.prune_deferred()
-        if scope not in self.deferred and self.config.get("classifier_provider_id", "").strip():
+
+    def schedule_classification(self, event, state):
+        scope = event.unified_msg_origin
+        if state.messages and scope not in self.deferred and self.config.get("classifier_provider_id", "").strip():
             epoch = state.epoch
             task = asyncio.create_task(self.classify_later(event, state, epoch))
             self.deferred[scope] = (state, epoch, task)
@@ -391,17 +410,16 @@ class DeeparkTopicContext(Star):
         data['recent_bot_messages']=bots
         data['unsolicited_companion']=bool(event.get_extra('deepark_followup',False) or event.get_extra('deepark_interject',False)) and not addressed
         image_text = event.get_extra("deepark_topic_image_text", "")
+        if not bots and not any(message["id"] != mid for message in data["messages"]):
+            return
         if image_text:
             data["current_image_message_id"] = mid
             if not any(m["id"] == mid and image_text in m["text"] for m in data["messages"]):
                 data["current_image"] = image_text
-        else:
-            if not data["main_topic"] and not (
-                addressed and any(message["id"] == mid for message in data["messages"])
-            ):
-                return
-            if not bots and not any(message["id"] != mid for message in data["messages"]):
-                return
+        elif not data["main_topic"] and not (
+            addressed and any(message["id"] == mid for message in data["messages"])
+        ):
+            return
         guidance = IMAGE_GUIDANCE + GUIDANCE if image_text else GUIDANCE
         req.system_prompt = (req.system_prompt or "") + guidance + json.dumps(data, ensure_ascii=False)
         # AstrBot 4.29's tool-start hook is observational. Keep these requests

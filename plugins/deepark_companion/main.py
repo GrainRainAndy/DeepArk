@@ -194,9 +194,18 @@ class DeeparkCompanion(Star):
             return
         mid = getattr(event.message_obj,'message_id',None)
         # IDs are provided by the platform, never supplied by model output.
-        image_text = getattr(event, 'get_extra', lambda *_: '')('deepark_topic_image_text', '')
+        get_extra = getattr(event, 'get_extra', lambda _, default=None: default)
+        received_at = get_extra('deepark_topic_received_at')
+        if received_at is not None:
+            topic_is_current = get_extra('deepark_topic_observation_is_current')
+            if topic_is_current is not None and not topic_is_current():
+                event.should_call_llm(True)  # The SDK skips its default request.
+                return
+        else:
+            received_at = time.time()
+        image_text = get_extra('deepark_topic_image_text')
         history_text = text or ('[图片]' if image_text else '')
-        if not mid or not self.store.observe(scope,user,str(mid),history_text,time.time()):
+        if not mid or not self.store.observe(scope,user,str(mid),history_text,received_at):
             return
         event.set_extra('deepark_generation', self.store.generation(scope,user))
         if event.is_at_or_wake_command:
@@ -253,6 +262,9 @@ class DeeparkCompanion(Star):
         history=self.store.history(scope,time.time())
         if not history:return False
         bots=[i for i,x in enumerate(history) if x['subject']=='@bot']
+        received_at = getattr(event, 'get_extra', lambda *_: None)('deepark_topic_received_at', None)
+        if received_at is not None and any(history[i]['at'] > received_at for i in bots):
+            return False
         directed_elsewhere=any(x!=self_id for x in mentions) or any(str(x.sender_id)!=self_id for x in replies)
         actions=[]
         if self.config.get('followup_enabled',True) and not directed_elsewhere and bots and self.store.followup_ready(scope,time.time()):actions.append('followup')

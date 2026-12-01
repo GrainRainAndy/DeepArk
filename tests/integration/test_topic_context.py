@@ -46,7 +46,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     def event(self,mid='1',text='synthetic game question',addressed=False):
         extra={}
-        return types.SimpleNamespace(unified_msg_origin=self.scope,get_group_id=lambda:'42',
+        return types.SimpleNamespace(should_call_llm=Mock(),unified_msg_origin=self.scope,get_group_id=lambda:'42',
             get_platform_name=lambda:'aiocqhttp',plugins_name=None,get_sender_id=lambda:'user1',
             get_self_id=lambda:'bot',is_at_or_wake_command=addressed,is_admin=lambda:True,
             message_obj=types.SimpleNamespace(message_id=mid,message=[Plain(text=text)]+([At(qq='bot')] if addressed else [])),
@@ -127,18 +127,33 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(snapshot["main_topic"], "tea" if i == 3 else "game")
         self.assertEqual(snapshot["messages"][-1]["text"], "一起去吗？\n[图片内容] 周末茶会的活动海报")
 
-    async def test_image_only_mention_supplies_current_description_without_history(self):
+    async def test_image_mention_preserves_tools_until_topic_history_is_used(self):
+        from astrbot.core.agent.tool import FunctionTool, ToolSet
+
         self.bot.config.update(image_provider_id="fake-vision", classifier_provider_id="")
         self.provider.return_value = LLMResponse(role="assistant", completion_text='{"description":"一张路线图"}')
         self.provider.side_effect = None
         event = self.event("map", "", addressed=True)
-        self.attach_image(event)
+        path = self.attach_image(event)
         await self.observe_now(event)
-        request = ProviderRequest(system_prompt="persona")
+        tool = FunctionTool(
+            name="recall_long_term_memory", description="Synthetic recall",
+            parameters={"type": "object", "properties": {}},
+        )
+        tools = ToolSet(tools=[tool])
+        request = ProviderRequest(system_prompt="persona", image_urls=[path], func_tool=tools)
+        await self.bot.inject(event, request)
+        self.assertIs(request.func_tool, tools)
+        self.assertEqual(request.image_urls, [path])
+        self.assertEqual(request.system_prompt, "persona")
+        self.assertEqual((await self.bot.snapshot(event))["messages"][0]["text"], "[图片内容] 一张路线图")
+
+        await self.observe_now(self.event("context", "稍后补充的出发时间"))
+        request = ProviderRequest(system_prompt="persona", image_urls=[path], func_tool=tools)
         await self.bot.inject(event, request)
         data = json.loads(request.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
         self.assertEqual(data["current_image_message_id"], "map")
-        self.assertEqual(data["messages"][0]["text"], "[图片内容] 一张路线图")
+        self.assertEqual([m["id"] for m in data["messages"]], ["map", "context"])
         self.assertEqual(data["messages"][0]["relation"], "addressed")
         self.assertEqual(request.func_tool.tools, [])
 
@@ -193,20 +208,142 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.provider.assert_awaited_once()
         self.assertIsNone(await self.bot.snapshot(image))
 
-    async def test_reset_during_image_recognition_discards_late_description(self):
+    async def test_forget_during_image_recognition_cannot_restore_companion_history(self):
+        from plugins.deepark_companion.core import Store
+
         self.bot.config["image_provider_id"] = "fake-vision"
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        companion = DeeparkCompanion.__new__(DeeparkCompanion)
+        companion.config = {"enabled": True, "memory_backend": "local"}
+        companion.context = self.bot.context
+        companion.store = Store(Path(temp.name) / "test.db")
+        self.addCleanup(companion.store.close)
+        companion.store.observe(self.scope, "user1", "earlier", "稍早的文字", time.time())
+        started = asyncio.Event()
+        resume = asyncio.Event()
 
         async def generate(**kwargs):
-            self.bot.forget(self.scope)
+            started.set()
+            await resume.wait()
             return LLMResponse(role="assistant", completion_text='{"description":"一张旧图"}')
 
         self.provider.side_effect = generate
-        event = self.event("old", "旧消息")
+        event = self.event("old", "旧消息", addressed=True)
+        event.get_message_str = lambda: "旧消息"
         self.attach_image(event)
-        await self.observe_now(event)
+
+        async def dispatch():
+            await self.bot.observe(event)
+            async for _ in companion.observe(event):
+                self.fail("Unexpected response from the companion listener")
+
+        pending = asyncio.create_task(dispatch())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            command = self.event("forget", "/deepark 忘记 全部", addressed=True)
+            command.get_message_str = lambda: "/deepark 忘记 全部"
+            command.plain_result = lambda text: text
+            command.stop_event = Mock()
+            await self.bot.observe(command)
+            responses = [reply async for reply in companion.observe(command)]
+            self.assertTrue(responses)
+            self.assertFalse(companion.store.history(self.scope, time.time()))
+        finally:
+            resume.set()
+            await asyncio.wait_for(pending, timeout=1)
         self.provider.assert_awaited_once()
         self.assertNotIn(self.scope, self.bot.store.sessions)
         self.assertIsNone(event.get_extra("deepark_topic_image_text"))
+        self.assertFalse(companion.store.history(self.scope, time.time()))
+        event.should_call_llm.assert_called_with(True)
+
+    async def test_later_text_is_classified_after_pending_image_in_arrival_order(self):
+        from plugins.deepark_companion.core import Store
+
+        self.bot.config["image_provider_id"] = "fake-vision"
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        companion = DeeparkCompanion.__new__(DeeparkCompanion)
+        companion.config = {"enabled": True, "dry_run": True}
+        companion.context = self.bot.context
+        companion.store = Store(Path(temp.name) / "test.db")
+        self.addCleanup(companion.store.close)
+        started = asyncio.Event()
+        resume = asyncio.Event()
+        classified = []
+        classify = self.provider.side_effect
+
+        async def generate(**kwargs):
+            if kwargs["chat_provider_id"] == "fake-vision":
+                started.set()
+                await resume.wait()
+                return LLMResponse(role="assistant", completion_text='{"description":"路线图"}')
+            classified.append(json.loads(kwargs["prompt"])["messages"])
+            return await classify(**kwargs)
+
+        self.provider.side_effect = generate
+        first = self.event("first", "先来的配文")
+        self.attach_image(first)
+        later = self.event("later", "后来的文字")
+        first.get_message_str = lambda: "先来的配文"
+        later.get_message_str = lambda: "后来的文字"
+
+        async def observe_companion(event):
+            async for _ in companion.observe(event):
+                self.fail("Unexpected response from the companion listener")
+
+        async def dispatch_first():
+            await self.bot.observe(first)
+            await observe_companion(first)
+
+        pending = asyncio.create_task(dispatch_first())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            await self.observe_now(later)
+            await observe_companion(later)
+            snapshot = await self.bot.snapshot(later)
+            self.assertEqual([m["id"] for m in snapshot["messages"]], ["first", "later"])
+            self.assertFalse(classified)
+        finally:
+            resume.set()
+            await asyncio.wait_for(pending, timeout=1)
+        if entry := self.bot.deferred.get(self.scope):
+            await asyncio.wait_for(entry[2], timeout=1)
+        self.assertEqual([[m["id"] for m in batch] for batch in classified], [["first", "later"]])
+        self.assertEqual(classified[0][0]["text"], "先来的配文\n[图片内容] 路线图")
+        history = companion.store.history(self.scope, time.time())
+        self.assertEqual([row["text"] for row in history], ["先来的配文", "后来的文字"])
+
+    async def test_cancelled_image_releases_waiting_text_for_classification(self):
+        self.bot.config["image_provider_id"] = "fake-vision"
+        started = asyncio.Event()
+        classify = self.provider.side_effect
+
+        async def generate(**kwargs):
+            if kwargs["chat_provider_id"] == "fake-vision":
+                started.set()
+                await asyncio.Future()
+            return await classify(**kwargs)
+
+        self.provider.side_effect = generate
+        first = self.event("first", "")
+        self.attach_image(first)
+        later = self.event("later", "后来的文字")
+        pending = asyncio.create_task(self.bot.observe(first))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            await self.observe_now(later)
+            self.assertEqual(self.provider.await_count, 1)
+        finally:
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+        if entry := self.bot.deferred.get(self.scope):
+            await asyncio.wait_for(entry[2], timeout=1)
+        self.assertEqual(self.provider.await_count, 2)
+        snapshot = await self.bot.snapshot(later)
+        self.assertEqual([m["id"] for m in snapshot["messages"]], ["later"])
 
     async def test_observe_and_enrich_preserves_tool_history(self):
         await self.observe_now(self.event("prior"))

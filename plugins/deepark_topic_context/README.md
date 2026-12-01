@@ -66,17 +66,20 @@ images, exhausted quotas, empty descriptions or provider failures fall back to
 any original text in the message.
 
 Both image-only messages and captions with images can contribute one message
-to topic evidence, including asides. Companion evaluates the triggering image
-description with the same participation rules and quotas as text. Direct
-mentions retain AstrBot's native image handling. Reply context that includes the
-current image description uses the topic plugin's read-only tool set.
+to topic evidence, including asides. The cache records the message in arrival
+order before recognition and classifies later evidence in that order. Companion
+evaluates the triggering image description with the same participation rules
+and quotas as text. Requests with only the current image use AstrBot's native
+image handling and configured tools. Requests enriched with topic history use
+the topic plugin's read-only tool set.
 
 The configured vision provider receives the image itself. Captions screened as
 sensitive before recognition are not submitted. The plugin screens returned
 descriptions before caching them. Raw images and descriptions are not stored
 in the plugin's database. The topic cache retains the description in memory,
 and companion records only a [图片] marker in its normal history for a recognized
-image without a caption. Results arriving after a topic reset are discarded.
+image without a caption. An image event invalidated by a reset while awaiting
+recognition cannot restore the caption to the companion's recent history.
 
 ## Configuration and integration
 
