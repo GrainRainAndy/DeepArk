@@ -1,12 +1,15 @@
 """Real SDK models, fake event transport/provider; never connect to QQ or models."""
 import asyncio
+import base64
 import json
+from pathlib import Path
+import tempfile
 import time
 import types
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 from astrbot.api.provider import ProviderRequest, LLMResponse
-from astrbot.core.message.components import Plain, At
+from astrbot.core.message.components import At, Image, Plain
 from plugins.deepark_topic_context.main import DeeparkTopicContext
 from plugins.deepark_topic_context.core import ProbeSchedule, TopicStore
 from plugins.deepark_companion.main import DeeparkCompanion
@@ -20,6 +23,8 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.bot.config={'enabled':True,'allowed_sessions':[self.scope],'classifier_provider_id':'fake'}
         self.bot.store=TopicStore(); self.bot.inflight=set()
         self.bot.deferred = {}
+        self.bot.image_probes = ProbeSchedule()
+        self.bot.image_slots = asyncio.Semaphore(2)
         self.addAsyncCleanup(self.bot.terminate)
         self.bot.probes=ProbeSchedule(); self.bot.semaphore=asyncio.Semaphore(2)
         self.native={'platform_settings':{'id_whitelist':['42']},'plugin_set':['*']}
@@ -46,6 +51,162 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
             get_self_id=lambda:'bot',is_at_or_wake_command=addressed,is_admin=lambda:True,
             message_obj=types.SimpleNamespace(message_id=mid,message=[Plain(text=text)]+([At(qq='bot')] if addressed else [])),
             set_extra=lambda k,v:extra.update({k:v}),get_extra=lambda k,d=None:extra.get(k,d))
+
+    def attach_image(self, event):
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as image:
+            image.write(base64.b64decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aC7sAAAAASUVORK5CYII="
+            ))
+        self.addCleanup(Path(image.name).unlink)
+        event.message_obj.message.append(Image.fromFileSystem(image.name))
+        return image.name
+
+    async def test_image_description_enters_aside_and_addressed_context(self):
+        self.bot.config["image_provider_id"] = "fake-vision"
+        self.bot.context.llm_generate = AsyncMock(side_effect=[
+            LLMResponse(role="assistant", completion_text=json.dumps({"messages": [
+                {"id": "game", "topic": "game", "relation": "main"},
+            ]})),
+            LLMResponse(role="assistant", completion_text=json.dumps({
+                "description": "海报写着「周末茶会」，下方画了一壶茶。"
+            }, ensure_ascii=False)),
+            LLMResponse(role="assistant", completion_text=json.dumps({"messages": [
+                {"id": "poster", "topic": "tea", "relation": "aside"},
+            ]})),
+        ])
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            await self.observe_now(self.event("game", "讨论这周游戏更新"))
+            clock.monotonic.return_value = 10
+            poster = self.event("poster", "")
+            path = self.attach_image(poster)
+            await self.observe_now(poster)
+            calls = self.bot.context.llm_generate.await_args_list
+            self.assertEqual(calls[1].kwargs["chat_provider_id"], "fake-vision")
+            self.assertEqual(calls[1].kwargs["image_urls"], [path])
+            classifier = calls[2].kwargs
+            self.assertNotIn("image_urls", classifier)
+            row = json.loads(classifier["prompt"])["messages"][0]
+            self.assertEqual(row["text"], "[图片内容] 海报写着「周末茶会」，下方画了一壶茶。")
+            clock.monotonic.return_value = 11
+            question = self.event("question", "茶会是什么？", addressed=True)
+            await self.observe_now(question)
+            snapshot = await self.bot.snapshot(question)
+            self.assertEqual(snapshot["main_topic"], "game")
+            self.assertEqual([m["relation"] for m in snapshot["messages"]],
+                             ["main", "aside", "addressed"])
+            req = ProviderRequest(system_prompt="persona")
+            await self.bot.inject(question, req)
+            self.assertIn("海报写着「周末茶会」", req.system_prompt)
+            self.assertNotIn(path, req.system_prompt)
+
+    async def test_sustained_image_topic_switches_at_existing_evidence_threshold(self):
+        self.bot.config.update(image_provider_id="fake-vision", probes_per_hour=120)
+
+        async def generate(**kwargs):
+            if kwargs["chat_provider_id"] == "fake-vision":
+                return LLMResponse(role="assistant", completion_text='{"description":"周末茶会的活动海报"}')
+            rows = json.loads(kwargs["prompt"])["messages"]
+            return LLMResponse(role="assistant", completion_text=json.dumps({"messages": [
+                {"id": row["id"], "topic": "game" if row["id"] == "seed" else "tea",
+                 "relation": "main" if row["id"] == "seed" else "candidate"}
+                for row in rows
+            ]}))
+
+        self.provider.side_effect = generate
+        with patch("plugins.deepark_topic_context.main.time") as clock:
+            clock.monotonic.return_value = 0
+            await self.observe_now(self.event("seed", "游戏更新"))
+            for i in range(1, 4):
+                clock.monotonic.return_value = i * 10
+                event = self.event(f"tea-{i}", "一起去吗？" if i == 3 else "")
+                event.get_sender_id = lambda i=i: f"user-{i % 2}"
+                self.attach_image(event)
+                await self.observe_now(event)
+                snapshot = await self.bot.snapshot(event)
+                self.assertEqual(snapshot["main_topic"], "tea" if i == 3 else "game")
+        self.assertEqual(snapshot["messages"][-1]["text"], "一起去吗？\n[图片内容] 周末茶会的活动海报")
+
+    async def test_image_only_mention_supplies_current_description_without_history(self):
+        self.bot.config.update(image_provider_id="fake-vision", classifier_provider_id="")
+        self.provider.return_value = LLMResponse(role="assistant", completion_text='{"description":"一张路线图"}')
+        self.provider.side_effect = None
+        event = self.event("map", "", addressed=True)
+        self.attach_image(event)
+        await self.observe_now(event)
+        request = ProviderRequest(system_prompt="persona")
+        await self.bot.inject(event, request)
+        data = json.loads(request.system_prompt.split("TOPIC_DATA_JSON:\n")[1])
+        self.assertEqual(data["current_image_message_id"], "map")
+        self.assertEqual(data["messages"][0]["text"], "[图片内容] 一张路线图")
+        self.assertEqual(data["messages"][0]["relation"], "addressed")
+        self.assertEqual(request.func_tool.tools, [])
+
+    async def test_disabled_image_provider_leaves_image_only_and_text_paths_as_before(self):
+        image = self.event("image", "")
+        self.attach_image(image)
+        await self.observe_now(image)
+        self.provider.assert_not_awaited()
+        mixed = self.event("mixed", "caption")
+        self.attach_image(mixed)
+        await self.observe_now(mixed)
+        self.provider.assert_awaited_once()
+        call = self.provider.await_args.kwargs
+        self.assertNotIn("image_urls", call)
+        self.assertEqual(json.loads(call["prompt"])["messages"][0]["text"], "caption")
+
+    async def test_image_provider_failure_and_throttle_preserve_original_text(self):
+        self.bot.config["image_provider_id"] = "fake-vision"
+        classify = self.provider.side_effect
+
+        async def generate(**kwargs):
+            if kwargs["chat_provider_id"] == "fake-vision":
+                raise RuntimeError("synthetic vision failure")
+            return await classify(**kwargs)
+
+        self.provider.side_effect = generate
+        mixed = self.event("mixed", "original caption")
+        self.attach_image(mixed)
+        await self.observe_now(mixed)
+        throttled = self.event("throttled", "next caption")
+        self.attach_image(throttled)
+        await self.observe_now(throttled)
+        self.assertEqual([call.kwargs["chat_provider_id"] for call in self.provider.await_args_list],
+                         ["fake-vision", "fake"])
+        snapshot = await self.bot.snapshot(throttled)
+        self.assertEqual([m["text"] for m in snapshot["messages"]], ["original caption", "next caption"])
+
+    async def test_sensitive_and_unauthorized_images_stay_out_of_topic_context(self):
+        self.bot.config["image_provider_id"] = "fake-vision"
+        sensitive = self.event("sensitive", "密码：合成")
+        self.attach_image(sensitive)
+        await self.observe_now(sensitive)
+        self.prefs["session_service_config"] = {"llm_enabled": False}
+        image = self.event("image", "")
+        self.attach_image(image)
+        await self.observe_now(image)
+        self.provider.assert_not_awaited()
+        self.prefs.clear()
+        self.provider.side_effect = None
+        self.provider.return_value = LLMResponse(role="assistant", completion_text='{"description":"密码：合成"}')
+        await self.observe_now(image)
+        self.provider.assert_awaited_once()
+        self.assertIsNone(await self.bot.snapshot(image))
+
+    async def test_reset_during_image_recognition_discards_late_description(self):
+        self.bot.config["image_provider_id"] = "fake-vision"
+
+        async def generate(**kwargs):
+            self.bot.forget(self.scope)
+            return LLMResponse(role="assistant", completion_text='{"description":"一张旧图"}')
+
+        self.provider.side_effect = generate
+        event = self.event("old", "旧消息")
+        self.attach_image(event)
+        await self.observe_now(event)
+        self.provider.assert_awaited_once()
+        self.assertNotIn(self.scope, self.bot.store.sessions)
+        self.assertIsNone(event.get_extra("deepark_topic_image_text"))
 
     async def test_observe_and_enrich_preserves_tool_history(self):
         await self.observe_now(self.event("prior"))
@@ -1044,6 +1205,27 @@ class TopicParticipationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["hints"]["recent_bot_messages"], [
             {"subject": "@bot", "text": "我觉得阿米娅这个皮肤挺好看"},
         ])
+
+    async def test_recognized_image_participates_without_saving_description(self):
+        event, extras = await self.followup_event()
+        event.get_extra = lambda key, default=None: extras.get(key, default)
+        event.get_message_str = lambda: ""
+        event.message_obj.message_id = "image-preview"
+        event.message_obj.message = [Image.fromURL("https://example.invalid/mock.png")]
+        event.set_extra("deepark_topic_image_text", "[图片内容] 角色新皮肤预览")
+        self.bot.participation_decision = DeeparkCompanion.participation_decision.__get__(self.bot)
+        self.bot.generate = AsyncMock(return_value=(
+            '{"action":"followup","addressed":0.65,"interest":0.1,"value":0.1,"interruption":0.2}'
+        ))
+
+        async for _ in self.bot.observe(event):
+            self.fail("The companion must use the normal native reply flow")
+        self.assertTrue(extras["deepark_followup"])
+        payload = json.loads(self.bot.generate.await_args.args[1])
+        self.assertEqual(payload["current_message"], {"subject": "u1", "text": "[图片内容] 角色新皮肤预览"})
+        history = [row["text"] for row in self.bot.store.history(self.scope, time.time())]
+        self.assertEqual(history[-1], "[图片]")
+        self.assertTrue(all("角色新皮肤预览" not in item for item in history))
 
     async def test_forget_during_topic_lookup_skips_decision(self):
         event, extras = await self.followup_event()

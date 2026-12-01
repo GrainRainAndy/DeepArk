@@ -194,7 +194,9 @@ class DeeparkCompanion(Star):
             return
         mid = getattr(event.message_obj,'message_id',None)
         # IDs are provided by the platform, never supplied by model output.
-        if not mid or not self.store.observe(scope,user,str(mid),text,time.time()):
+        image_text = getattr(event, 'get_extra', lambda *_: '')('deepark_topic_image_text', '')
+        history_text = text or ('[图片]' if image_text else '')
+        if not mid or not self.store.observe(scope,user,str(mid),history_text,time.time()):
             return
         event.set_extra('deepark_generation', self.store.generation(scope,user))
         if event.is_at_or_wake_command:
@@ -238,7 +240,12 @@ class DeeparkCompanion(Star):
         if topic_is_current is not None and not topic_is_current():
             return False
         text=event.get_message_str().strip()
-        if not safe_text(text,600) or len(text)>600:return False
+        image_text = getattr(event, 'get_extra', lambda *_: '')('deepark_topic_image_text', '')
+        if text and (not safe_text(text,600) or len(text)>600):return False
+        decision_text = text
+        if image_text:
+            decision_text = f"{text[:599-len(image_text)]}\n{image_text}" if text else image_text
+        if not decision_text:return False
         parts=event.message_obj.message
         self_id=str(event.get_self_id())
         replies=[x for x in parts if isinstance(x,Reply)]
@@ -251,7 +258,7 @@ class DeeparkCompanion(Star):
         if self.config.get('followup_enabled',True) and not directed_elsewhere and bots and self.store.followup_ready(scope,time.time()):actions.append('followup')
         if self.config.get('proactive_enabled') and self.store.reserve(scope,'interject',time.time(),check_only=True):actions.append('interject')
         if not actions:return False
-        if social.is_noise(text):return False
+        if social.is_noise(decision_text):return False
         if not self.store.reserve_followup_probe(scope,time.time()):
             logger.info('deepark participation skip: probe_gap_or_budget')
             return False
@@ -272,7 +279,7 @@ class DeeparkCompanion(Star):
             decision_history = history
             hints = {
                 'current_sender': str(event.get_sender_id()),
-                'current_text': text,
+                'current_text': decision_text,
                 'reply_to_bot': bool(replies) and not directed_elsewhere,
                 'directed_elsewhere': directed_elsewhere,
                 'bot_named': bool(re.search(r'(?i)(?<![a-z0-9_])deepark(?![a-z0-9_])', text)),

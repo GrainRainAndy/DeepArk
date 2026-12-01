@@ -50,6 +50,34 @@ No classifier calls occur with default settings. Enabled real use can incur mode
 costs; this delivery only tests a fake provider. Semantic accuracy needs separately
 agreed model evaluation; fake-provider tests verify mechanics, not model accuracy.
 
+## Image messages
+
+Set the optional image_provider_id to an explicitly configured vision-capable
+provider. The default empty value keeps the text-only behavior. The topic
+classifier continues to use classifier_provider_id, which can be a text model.
+
+In an authorized group, the plugin asks the vision provider for a short
+description of visible subjects and relevant readable text. It uses up to two
+top-level images per message, each at most 4 MiB, from local files already
+prepared by AstrBot. The vision request has a five-second timeout, two global
+concurrent slots, and a separate quota ledger using the classifier's configured
+group interval and hourly limit and the same 120/hour global cap. Unavailable
+images, exhausted quotas, empty descriptions or provider failures fall back to
+any original text in the message.
+
+Both image-only messages and captions with images can contribute one message
+to topic evidence, including asides. Companion evaluates the triggering image
+description with the same participation rules and quotas as text. Direct
+mentions retain AstrBot's native image handling. Reply context that includes the
+current image description uses the topic plugin's read-only tool set.
+
+The configured vision provider receives the image itself. Captions screened as
+sensitive before recognition are not submitted. The plugin screens returned
+descriptions before caching them. Raw images and descriptions are not stored
+in the plugin's database. The topic cache retains the description in memory,
+and companion records only a [图片] marker in its normal history for a recognized
+image without a caption. Results arriving after a topic reset are discarded.
+
 ## Configuration and integration
 
 `enabled=false`, `allowed_sessions=[]`, `classifier_provider_id=""` by default.
