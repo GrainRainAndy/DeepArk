@@ -4,6 +4,7 @@ import json
 import sys
 import time
 from enum import Enum, auto
+from math import isfinite
 from pathlib import Path
 from stat import S_ISREG
 
@@ -123,8 +124,11 @@ class DeeparkTopicContext(Star):
             if task is not asyncio.current_task():
                 task.cancel()
 
-    def forget(self, scope):
-        self.store.forget(scope)
+    def forget(self, scope, *, reset=False):
+        if reset:
+            self.store.reset(scope, time.time())
+        else:
+            self.store.forget(scope)
         self.probes.waiting.pop(scope, None)
         self.prune_deferred()
 
@@ -274,7 +278,7 @@ class DeeparkTopicContext(Star):
         if command_handlers or text.startswith("/"):
             command = text.split()
             if command[:2] == ["/deepark", "忘记"] and len(command) >= 3:
-                self.forget(scope)
+                self.forget(scope, reset=True)
             return
         mid=str(getattr(event.message_obj,"message_id","") or "")
         image_provider = self.config.get("image_provider_id", "").strip()
@@ -283,17 +287,36 @@ class DeeparkTopicContext(Star):
             return
         addressed=bool(event.is_at_or_wake_command or any(isinstance(p,At) and str(p.qq)==str(event.get_self_id()) for p in parts))
         now = time.monotonic()
-        received_at = time.time()
+        wall_now = time.time()
+        created_at = getattr(event, "created_at", None)
+        # AstrBot creates the event before its concurrent media preprocessing.
+        received_at, arrived_at = wall_now, now
+        if type(created_at) in (int, float) and isfinite(created_at) and created_at > 0:
+            received_at = min(wall_now, created_at)
+            arrived_at = now - (wall_now - received_at)
+
+        def was_reset():
+            return self.store.reset_since(scope, received_at)
+
+        if images:
+            event.set_extra("deepark_topic_received_at", received_at)
+            event.set_extra("deepark_topic_image_was_reset", was_reset)
+            if was_reset():
+                event.should_call_llm(True)
+                return
         state = self.store.get(scope, now)
         previous_epoch = state.epoch
         if any(message.id == mid for message in state.messages):
             return
         paths = self.reserve_images(scope, images) if images and not SENSITIVE.search(text) else []
-        if not state.observe(mid, str(event.get_sender_id()), text, now, addressed, awaiting_image=bool(paths)):
+        if not state.observe(mid, str(event.get_sender_id()), text, now, addressed,
+                             awaiting_image=bool(paths), arrived_at=arrived_at):
             return
-        message = state.messages[-1]
+        message = next(row for row in state.messages if row.id == mid)
         if state.history_since is None or state.epoch != previous_epoch:
             state.history_since = received_at
+        if type(created_at) in (int, float) or images:
+            event.set_extra("deepark_topic_received_at", received_at)
         token = (state, state.epoch)
         event.set_extra("deepark_topic_observation_is_current", lambda: self.matches_epoch(scope, token))
         self.prune_deferred()
@@ -301,14 +324,15 @@ class DeeparkTopicContext(Star):
         image_text = ""
         try:
             if paths:
-                event.set_extra("deepark_topic_received_at", received_at)
                 description = await self.describe_images(image_provider, paths)
                 if not self.matches_epoch(scope, token):
-                    event.should_call_llm(True)
+                    if was_reset():
+                        event.should_call_llm(True)
                     return
                 authorized = await self.allowed(event)
                 if not self.matches_epoch(scope, token):
-                    event.should_call_llm(True)
+                    if was_reset():
+                        event.should_call_llm(True)
                     return
                 if not authorized:
                     self.forget(scope)
@@ -343,7 +367,7 @@ class DeeparkTopicContext(Star):
         # Native /reset and /new set this flag only after successful storage.
         if (event.get_extra("_clean_group_context_session", False)
                 or self.livingmemory_command_succeeded(event)):
-            self.forget(event.unified_msg_origin)
+            self.forget(event.unified_msg_origin, reset=True)
             event.set_extra("deepark_topic_reset_handled", True)
 
     @staticmethod

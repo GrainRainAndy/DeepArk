@@ -91,21 +91,34 @@ class TopicState:
         self.idle_until = now+90
         self.epoch = 0
         self.revision = 0
+        self.classified_through = None
+        self.epoch_started_at = None
 
-    def observe(self, mid, sender, text, now, addressed=False, *, awaiting_image=False):
+    def observe(self, mid, sender, text, now, addressed=False, *, awaiting_image=False, arrived_at=None):
         if not mid or (not text.strip() and not awaiting_image) or SENSITIVE.search(text):
             return False
         if any(m.id == mid for m in self.messages):
             return False
-        if self.topic and now > self.idle_until:
+        at = now if arrived_at is None else arrived_at
+        if self.epoch_started_at is not None and at < self.epoch_started_at:
+            return False
+        if self.topic and at > self.idle_until:
             self.epoch += 1
+            self.epoch_started_at = at
+            self.classified_through = None
             self.topic = ""
             self.votes.clear()
             self.messages.clear()
-        self.messages.append(Message(
-            str(mid), str(sender), text[:MAX_MESSAGE_CHARS], now, addressed,
-            awaiting_image=awaiting_image,
-        ))
+        if len(self.messages) == self.messages.maxlen and at < self.messages[0].at:
+            return False
+        relation = "aside" if self.classified_through is not None and at < self.classified_through else "unknown"
+        message = Message(str(mid), str(sender), text[:MAX_MESSAGE_CHARS], at, addressed,
+                          relation=relation, awaiting_image=awaiting_image)
+        if self.messages and at < self.messages[-1].at:
+            self.messages = deque(sorted((*self.messages, message), key=lambda row: row.at),
+                                  maxlen=self.messages.maxlen)
+        else:
+            self.messages.append(message)
         self.last_seen = now
         self.revision += 1
         return True
@@ -141,10 +154,11 @@ class TopicState:
     def ready_messages(self):
         # Keep votes in message order even when a later text arrives during recognition.
         for message in self.messages:
+            if message.relation != "unknown":
+                continue
             if message.awaiting_image:
                 break
-            if message.relation == "unknown":
-                yield message
+            yield message
 
     def pending(self, now=None):
         now = self.last_seen if now is None else now
@@ -170,7 +184,7 @@ class TopicState:
 
     def payload(self, now=None):
         return {"main_topic": self.topic, "candidate_topic": self.candidate_at(self.last_seen if now is None else now),
-                "recent_context": [{"id": m.id, "text": m.text, "topic": m.topic} for m in list(self.messages)[-16:] if m.relation != "unknown"],
+                "recent_context": [{"id": m.id, "text": m.text, "topic": m.topic} for m in list(self.messages)[-16:] if m.relation != "unknown" and m.text],
                 "messages": [{"id": m.id, "sender": m.sender, "text": m.text} for m in self.pending(now)]}
 
     def apply(self, raw, ids, now):
@@ -206,6 +220,7 @@ class TopicState:
                 relation = "main"
                 self.last_main = m.at
             m.topic, m.relation = topic, relation
+            self.classified_through = m.at
             # Votes belong to distinct observed messages; replay cannot add evidence.
             self.votes.append((topic if relation in ("main","candidate") else "", m.sender, m.at, m.id))
             if relation == "candidate":
@@ -226,6 +241,14 @@ class TopicState:
                     self.votes.clear()
             if m.topic == self.topic and m.relation == "main":
                 self.idle_until = m.at+self.metrics(m.at)["estimated_idle_seconds"]
+        # A late attachment may arrive while an older probe is in flight.
+        # Retain it as context if the probe already classified a newer message.
+        if self.classified_through is not None:
+            for message in self.messages:
+                if message.at >= self.classified_through:
+                    break
+                if message.relation == "unknown":
+                    message.relation = "aside"
         self.revision += 1
         return True
 
@@ -273,6 +296,7 @@ class TopicState:
 class TopicStore:
     def __init__(self, max_sessions=64, ttl=1800):
         self.sessions=OrderedDict()
+        self.reset_times = OrderedDict()
         self.max_sessions=max(1,min(256,int(max_sessions)))
         self.ttl=max(60,min(7200,float(ttl)))
 
@@ -287,3 +311,14 @@ class TopicStore:
 
     def forget(self, scope):
         self.sessions.pop(scope,None)
+
+    def reset(self, scope, at):
+        self.forget(scope)
+        self.reset_times[scope] = at
+        self.reset_times.move_to_end(scope)
+        if len(self.reset_times) > 256:
+            self.reset_times.popitem(last=False)
+
+    def reset_since(self, scope, received_at):
+        reset_at = self.reset_times.get(scope)
+        return reset_at is not None and reset_at >= received_at

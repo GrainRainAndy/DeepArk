@@ -7,6 +7,7 @@
 - 使用各自已配置的 SSH 入口。本次通过 `ssh zcDeepArk` 核对。
 - 运行中的 `astrbot` 使用 `/srv/deepark/astrbot.yml`，宿主机 `/srv/deepark/data` 挂载到容器内 `/AstrBot/data`。
 - 自研插件 `/srv/deepark/data/plugins/astrbot_plugin_deepark_companion` 为 v0.6.0。上次比对时，12 个仓库源码、schema 和元数据文件与 `c19ac3a` 逐字节相同。
+- 话题上下文插件 v0.1.0 于 2026-11-30 随 `554f84c` 发布，现已安装使用。插件目录为 `/srv/deepark/data/plugins/astrbot_plugin_deepark_topic_context`，使用独立配置 `/srv/deepark/data/config/astrbot_plugin_deepark_topic_context_config.json`。启用范围和分类模型由各会话有效配置决定。图片识别属于后续开发变更。
 - 配置文件位于 `/srv/deepark/data/config/astrbot_plugin_deepark_companion_config.json`。2026-10-28 核对到 `enabled=true`、`proactive_enabled=true`、`dry_run=false`、`auto_memory=false`。2026-10-28 起群授权直接读取各会话有效 AstrBot 配置的 `platform_settings.id_whitelist`，取消独立 `allow_groups`；当时两个群（含测试群）获得授权。每次检查重新读取，增删白名单随有效配置立即生效。关闭白名单总开关不会使 companion 向所有群开放；仍要求显式群条目，空列表拒绝全部群。私聊及其他平台 UMO 不授权当前群。
 - 群参与的规则见 [GROUP_PARTICIPATION.md](features/GROUP_PARTICIPATION.md)。不要继续使用旧记录的“群未授权、主动关闭”描述。
 - LivingMemory 是普通长期记忆入口；companion 保留公开资料层及节奏管理。资料撤回与 LivingMemory 软归档不等于删除所有原始历史/备份。

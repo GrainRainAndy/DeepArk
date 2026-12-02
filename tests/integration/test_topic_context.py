@@ -315,6 +315,99 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         history = companion.store.history(self.scope, time.time())
         self.assertEqual([row["text"] for row in history], ["先来的配文", "后来的文字"])
 
+    async def test_sdk_event_time_recovers_order_after_media_preprocessing(self):
+        self.bot.config.update(image_provider_id="fake-vision", classifier_provider_id="")
+        classify = self.provider.side_effect
+        batches = []
+
+        async def generate(**kwargs):
+            if kwargs["chat_provider_id"] == "fake-vision":
+                return LLMResponse(role="assistant", completion_text='{"description":"路线图"}')
+            batches.append(json.loads(kwargs["prompt"])["messages"])
+            return await classify(**kwargs)
+
+        self.provider.side_effect = generate
+        image = self.event("image", "先收到但预处理较慢的图片")
+        later = self.event("later", "后收到但先进入监听器的文字")
+        base = time.time()
+        image.created_at, later.created_at = base - 2, base - 1
+        self.attach_image(image)
+        await self.observe_now(later)
+        self.bot.config["classifier_provider_id"] = "fake"
+        await self.observe_now(image)
+        snapshot = await self.bot.snapshot(later)
+        self.assertEqual([m["id"] for m in snapshot["messages"]], ["image", "later"])
+        self.assertEqual([[m["id"] for m in batch] for batch in batches], [["image", "later"]])
+
+    async def test_image_arriving_after_newer_classification_is_kept_as_background(self):
+        self.bot.config["image_provider_id"] = "fake-vision"
+        classify = self.provider.side_effect
+
+        async def generate(**kwargs):
+            if kwargs["chat_provider_id"] == "fake-vision":
+                return LLMResponse(role="assistant", completion_text='{"description":"早先的海报"}')
+            return await classify(**kwargs)
+
+        self.provider.side_effect = generate
+        earlier = self.event("image", "")
+        later = self.event("later", "已分类的较新消息")
+        base = time.time()
+        earlier.created_at, later.created_at = base - 2, base - 1
+        self.attach_image(earlier)
+        await self.observe_now(later)
+        await self.observe_now(earlier)
+        data = await self.bot.snapshot(later)
+        self.assertEqual([(m["id"], m["relation"]) for m in data["messages"]],
+                         [("image", "aside"), ("later", "main")])
+        self.assertIn("早先的海报", data["messages"][0]["text"])
+        state = self.bot.store.sessions[self.scope]
+        self.assertEqual(state.pending(), [])
+        self.assertEqual([vote[3] for vote in state.votes], ["later"])
+
+    async def test_disabling_topic_during_image_preserves_native_addressed_reply(self):
+        from plugins.deepark_companion.core import Store
+
+        self.bot.config["image_provider_id"] = "fake-vision"
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        companion = DeeparkCompanion.__new__(DeeparkCompanion)
+        companion.config = {"enabled": True, "memory_backend": "local"}
+        companion.context = self.bot.context
+        companion.store = Store(Path(temp.name) / "test.db")
+        self.addCleanup(companion.store.close)
+        started = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def generate(**kwargs):
+            started.set()
+            await resume.wait()
+            return LLMResponse(role="assistant", completion_text='{"description":"迟到的识别结果"}')
+
+        self.provider.side_effect = generate
+        event = self.event("direct", "请看这张图", addressed=True)
+        event.get_message_str = lambda: "请看这张图"
+        path = self.attach_image(event)
+        pending = asyncio.create_task(self.bot.observe(event))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            self.bot.config["enabled"] = False
+            await self.bot.observe(self.event("switch-off"))
+        finally:
+            resume.set()
+            await asyncio.wait_for(pending, timeout=1)
+
+        async for _ in companion.observe(event):
+            self.fail("The companion must leave the request to the native flow")
+        event.should_call_llm.assert_not_called()
+        self.assertTrue(event.is_at_or_wake_command)
+        request = ProviderRequest(system_prompt="persona", image_urls=[path])
+        await self.bot.inject(event, request)
+        self.assertEqual(request.system_prompt, "persona")
+        self.assertEqual(request.image_urls, [path])
+        self.assertIsNone(event.get_extra("deepark_topic_image_text"))
+        self.assertEqual([r["text"] for r in companion.store.history(self.scope, time.time())],
+                         ["请看这张图"])
+
     async def test_cancelled_image_releases_waiting_text_for_classification(self):
         self.bot.config["image_provider_id"] = "fake-vision"
         started = asyncio.Event()

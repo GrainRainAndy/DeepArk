@@ -196,12 +196,11 @@ class DeeparkCompanion(Star):
         # IDs are provided by the platform, never supplied by model output.
         get_extra = getattr(event, 'get_extra', lambda _, default=None: default)
         received_at = get_extra('deepark_topic_received_at')
-        if received_at is not None:
-            topic_is_current = get_extra('deepark_topic_observation_is_current')
-            if topic_is_current is not None and not topic_is_current():
-                event.should_call_llm(True)  # The SDK skips its default request.
-                return
-        else:
+        image_was_reset = get_extra('deepark_topic_image_was_reset')
+        if image_was_reset is not None and image_was_reset():
+            event.should_call_llm(True)  # The SDK skips its default request.
+            return
+        if received_at is None:
             received_at = time.time()
         image_text = get_extra('deepark_topic_image_text')
         history_text = text or ('[图片]' if image_text else '')
@@ -263,7 +262,8 @@ class DeeparkCompanion(Star):
         if not history:return False
         bots=[i for i,x in enumerate(history) if x['subject']=='@bot']
         received_at = getattr(event, 'get_extra', lambda *_: None)('deepark_topic_received_at', None)
-        if received_at is not None and any(history[i]['at'] > received_at for i in bots):
+        if (received_at is not None and event.get_extra('deepark_topic_image_was_reset', None)
+                and any(history[i]['at'] > received_at for i in bots)):
             return False
         directed_elsewhere=any(x!=self_id for x in mentions) or any(str(x.sender_id)!=self_id for x in replies)
         actions=[]
