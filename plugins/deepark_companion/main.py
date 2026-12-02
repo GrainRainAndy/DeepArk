@@ -184,9 +184,13 @@ class DeeparkCompanion(Star):
         event.set_extra('enable_streaming',False)
         text = event.get_message_str().strip()
         original=''.join(p.text for p in event.message_obj.message if isinstance(p,Plain)).strip()
+        get_extra = getattr(event, 'get_extra', lambda _, default=None: default)
         if original.startswith('/deepark '):
             event.should_call_llm(True)
-            reply = self.command(scope,user,original[len('/deepark'):].strip(),event.is_admin())
+            reply = self.command(
+                scope, user, original[len('/deepark'):].strip(), event.is_admin(),
+                on_forget=get_extra('deepark_topic_confirm_forget'),
+            )
             yield event.plain_result(reply)
             event.stop_event()
             return
@@ -194,7 +198,6 @@ class DeeparkCompanion(Star):
             return
         mid = getattr(event.message_obj,'message_id',None)
         # IDs are provided by the platform, never supplied by model output.
-        get_extra = getattr(event, 'get_extra', lambda _, default=None: default)
         received_at = get_extra('deepark_topic_received_at')
         image_was_reset = get_extra('deepark_topic_image_was_reset')
         if image_was_reset is not None and image_was_reset():
@@ -327,7 +330,7 @@ class DeeparkCompanion(Star):
         finally:
             self.busy.discard(scope)
 
-    def command(self, scope, user, command, admin):
+    def command(self, scope, user, command, admin, *, on_forget=None):
         now=time.time()
         if self.config.get('memory_backend')=='livingmemory' and command not in ('安静','活跃'):
             return '长期记忆已交给 LivingMemory 管理；请用 /lmem help 查看记忆命令。原有本地记忆保留备份，不再用于回复。'
@@ -351,6 +354,8 @@ class DeeparkCompanion(Star):
         if command.startswith('忘记 '):
             key=command[3:].strip()
             self.store.forget(scope,user,None if key=='全部' else key,now)
+            if callable(on_forget):
+                on_forget()
             return '已删除本插件对应记忆和近期缓存，并阻止后台任务重新写回。AstrBot 原有聊天记录不在此删除范围内。'
         if command in ('安静','活跃'):
             if not admin:return '这个开关由配置的机器人管理员操作。'

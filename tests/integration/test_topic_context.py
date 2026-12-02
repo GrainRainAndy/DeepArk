@@ -208,17 +208,31 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.provider.assert_awaited_once()
         self.assertIsNone(await self.bot.snapshot(image))
 
-    async def test_forget_during_image_recognition_cannot_restore_companion_history(self):
+    def companion_for_forget(self, memory_backend="local"):
         from plugins.deepark_companion.core import Store
 
-        self.bot.config["image_provider_id"] = "fake-vision"
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         companion = DeeparkCompanion.__new__(DeeparkCompanion)
-        companion.config = {"enabled": True, "memory_backend": "local"}
+        companion.config = {"enabled": True, "memory_backend": memory_backend}
         companion.context = self.bot.context
         companion.store = Store(Path(temp.name) / "test.db")
         self.addCleanup(companion.store.close)
+        return companion
+
+    async def run_companion_forget(self, companion, sender="user1"):
+        text = "/deepark 忘记 全部"
+        event = self.event("forget", text, addressed=True)
+        event.get_sender_id = lambda: sender
+        event.get_message_str = lambda: text
+        event.plain_result = lambda content: content
+        event.stop_event = Mock()
+        await self.bot.observe(event)
+        return [reply async for reply in companion.observe(event)]
+
+    async def test_forget_during_image_recognition_cannot_restore_companion_history(self):
+        self.bot.config["image_provider_id"] = "fake-vision"
+        companion = self.companion_for_forget()
         companion.store.observe(self.scope, "user1", "earlier", "稍早的文字", time.time())
         started = asyncio.Event()
         resume = asyncio.Event()
@@ -241,12 +255,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         pending = asyncio.create_task(dispatch())
         try:
             await asyncio.wait_for(started.wait(), timeout=1)
-            command = self.event("forget", "/deepark 忘记 全部", addressed=True)
-            command.get_message_str = lambda: "/deepark 忘记 全部"
-            command.plain_result = lambda text: text
-            command.stop_event = Mock()
-            await self.bot.observe(command)
-            responses = [reply async for reply in companion.observe(command)]
+            responses = await self.run_companion_forget(companion)
             self.assertTrue(responses)
             self.assertFalse(companion.store.history(self.scope, time.time()))
         finally:
@@ -257,6 +266,43 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(event.get_extra("deepark_topic_image_text"))
         self.assertFalse(companion.store.history(self.scope, time.time()))
         event.should_call_llm.assert_called_with(True)
+
+    async def test_livingmemory_redirect_preserves_another_members_pending_image(self):
+        await self.observe_now(self.event("seed"))
+        self.bot.config.update(image_provider_id="fake-vision", classifier_provider_id="")
+        companion = self.companion_for_forget("livingmemory")
+        started = asyncio.Event()
+        resume = asyncio.Event()
+
+        async def generate(**kwargs):
+            started.set()
+            await resume.wait()
+            return LLMResponse(role="assistant", completion_text='{"description":"路线图"}')
+
+        self.provider.side_effect = generate
+        event = self.event("current", "怎么看这张图？", addressed=True)
+        event.get_message_str = lambda: "怎么看这张图？"
+        path = self.attach_image(event)
+        pending = asyncio.create_task(self.bot.observe(event))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            replies = await self.run_companion_forget(companion, sender="user2")
+            self.assertIn("/lmem help", replies[0])
+        finally:
+            resume.set()
+            await asyncio.wait_for(pending, timeout=1)
+
+        async for _ in companion.observe(event):
+            self.fail("Expected AstrBot to handle the addressed image")
+        event.should_call_llm.assert_not_called()
+        self.assertEqual((await self.bot.snapshot(event))["main_topic"], "synthetic game")
+        self.assertEqual(event.get_extra("deepark_topic_image_text"), "[图片内容] 路线图")
+        request = ProviderRequest(system_prompt="persona", image_urls=[path])
+        await self.bot.inject(event, request)
+        self.assertIn("TOPIC_DATA_JSON", request.system_prompt)
+        reply = LLMResponse(role="assistant", completion_text="合成图片回复")
+        await self.bot.guard_response(event, reply)
+        self.assertEqual(reply.completion_text, "合成图片回复")
 
     async def test_later_text_is_classified_after_pending_image_in_arrival_order(self):
         from plugins.deepark_companion.core import Store
@@ -533,7 +579,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
             await self.bot.observe(self.event("pending-a"))
             await self.bot.observe(self.event("pending-b"))
             task = self.bot.deferred[self.scope][2]
-            await self.bot.observe(self.event("forget", "/deepark 忘记 全部"))
+            await self.run_companion_forget(self.companion_for_forget())
             with self.assertRaises(asyncio.CancelledError):
                 await task
         self.provider.assert_awaited_once()
@@ -653,8 +699,18 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_forgetting_command_purges_topic(self):
         await self.observe_now(self.event())
-        await self.observe_now(self.event('2','/deepark 忘记 全部'))
+        await self.run_companion_forget(self.companion_for_forget())
         self.assertNotIn(self.scope,self.bot.store.sessions)
+
+    async def test_failed_local_forget_preserves_topic(self):
+        await self.observe_now(self.event("seed"))
+        companion = self.companion_for_forget()
+        state = self.bot.store.sessions[self.scope]
+        with patch.object(companion.store, "forget", side_effect=OSError("synthetic write failure")):
+            with self.assertRaisesRegex(OSError, "synthetic write failure"):
+                await self.run_companion_forget(companion)
+        self.assertIs(self.bot.store.sessions[self.scope], state)
+        self.assertFalse(self.bot.store.reset_times)
 
     def activate_lmem_command(self, event, name):
         from astrbot.core.star.filter.command import CommandFilter
@@ -847,7 +903,7 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
                         if action != "control":
                             self.assertTrue(tools is None or tools.empty())
                         if responses == 1 and action == "forget":
-                            await self.bot.observe(self.event("forget", "/deepark 忘记 全部"))
+                            await self.run_companion_forget(self.companion_for_forget())
                         if responses == 1 and action == "deny":
                             self.prefs["session_service_config"] = {"llm_enabled": False}
                         if responses <= (2 if mode == "skills_like" else 1):

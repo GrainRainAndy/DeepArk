@@ -276,9 +276,9 @@ class DeeparkTopicContext(Star):
                     event.set_extra("deepark_topic_lmem_command", (handler.handler_module_path, handler.handler_name, doc_id))
                 return
         if command_handlers or text.startswith("/"):
-            command = text.split()
-            if command[:2] == ["/deepark", "忘记"] and len(command) >= 3:
-                self.forget(scope, reset=True)
+            if text.startswith("/deepark "):
+                # Companion calls this only after its local deletion succeeds.
+                event.set_extra("deepark_topic_confirm_forget", lambda: self.forget(scope, reset=True))
             return
         mid=str(getattr(event.message_obj,"message_id","") or "")
         image_provider = self.config.get("image_provider_id", "").strip()
