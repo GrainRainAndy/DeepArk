@@ -184,9 +184,13 @@ class DeeparkCompanion(Star):
         event.set_extra('enable_streaming',False)
         text = event.get_message_str().strip()
         original=''.join(p.text for p in event.message_obj.message if isinstance(p,Plain)).strip()
+        get_extra = getattr(event, 'get_extra', lambda _, default=None: default)
         if original.startswith('/deepark '):
             event.should_call_llm(True)
-            reply = self.command(scope,user,original[len('/deepark'):].strip(),event.is_admin())
+            reply = self.command(
+                scope, user, original[len('/deepark'):].strip(), event.is_admin(),
+                on_forget=get_extra('deepark_topic_confirm_forget'),
+            )
             yield event.plain_result(reply)
             event.stop_event()
             return
@@ -194,7 +198,16 @@ class DeeparkCompanion(Star):
             return
         mid = getattr(event.message_obj,'message_id',None)
         # IDs are provided by the platform, never supplied by model output.
-        if not mid or not self.store.observe(scope,user,str(mid),text,time.time()):
+        received_at = get_extra('deepark_topic_received_at')
+        image_was_reset = get_extra('deepark_topic_image_was_reset')
+        if image_was_reset is not None and image_was_reset():
+            event.should_call_llm(True)  # The SDK skips its default request.
+            return
+        if received_at is None:
+            received_at = time.time()
+        image_text = get_extra('deepark_topic_image_text')
+        history_text = text or ('[图片]' if image_text else '')
+        if not mid or not self.store.observe(scope,user,str(mid),history_text,received_at):
             return
         event.set_extra('deepark_generation', self.store.generation(scope,user))
         if event.is_at_or_wake_command:
@@ -238,7 +251,12 @@ class DeeparkCompanion(Star):
         if topic_is_current is not None and not topic_is_current():
             return False
         text=event.get_message_str().strip()
-        if not safe_text(text,600) or len(text)>600:return False
+        image_text = getattr(event, 'get_extra', lambda *_: '')('deepark_topic_image_text', '')
+        if text and (not safe_text(text,600) or len(text)>600):return False
+        decision_text = text
+        if image_text:
+            decision_text = f"{text[:599-len(image_text)]}\n{image_text}" if text else image_text
+        if not decision_text:return False
         parts=event.message_obj.message
         self_id=str(event.get_self_id())
         replies=[x for x in parts if isinstance(x,Reply)]
@@ -246,12 +264,16 @@ class DeeparkCompanion(Star):
         history=self.store.history(scope,time.time())
         if not history:return False
         bots=[i for i,x in enumerate(history) if x['subject']=='@bot']
+        received_at = getattr(event, 'get_extra', lambda *_: None)('deepark_topic_received_at', None)
+        if (received_at is not None and event.get_extra('deepark_topic_image_was_reset', None)
+                and any(history[i]['at'] > received_at for i in bots)):
+            return False
         directed_elsewhere=any(x!=self_id for x in mentions) or any(str(x.sender_id)!=self_id for x in replies)
         actions=[]
         if self.config.get('followup_enabled',True) and not directed_elsewhere and bots and self.store.followup_ready(scope,time.time()):actions.append('followup')
         if self.config.get('proactive_enabled') and self.store.reserve(scope,'interject',time.time(),check_only=True):actions.append('interject')
         if not actions:return False
-        if social.is_noise(text):return False
+        if social.is_noise(decision_text):return False
         if not self.store.reserve_followup_probe(scope,time.time()):
             logger.info('deepark participation skip: probe_gap_or_budget')
             return False
@@ -272,7 +294,7 @@ class DeeparkCompanion(Star):
             decision_history = history
             hints = {
                 'current_sender': str(event.get_sender_id()),
-                'current_text': text,
+                'current_text': decision_text,
                 'reply_to_bot': bool(replies) and not directed_elsewhere,
                 'directed_elsewhere': directed_elsewhere,
                 'bot_named': bool(re.search(r'(?i)(?<![a-z0-9_])deepark(?![a-z0-9_])', text)),
@@ -308,7 +330,7 @@ class DeeparkCompanion(Star):
         finally:
             self.busy.discard(scope)
 
-    def command(self, scope, user, command, admin):
+    def command(self, scope, user, command, admin, *, on_forget=None):
         now=time.time()
         if self.config.get('memory_backend')=='livingmemory' and command not in ('安静','活跃'):
             return '长期记忆已交给 LivingMemory 管理；请用 /lmem help 查看记忆命令。原有本地记忆保留备份，不再用于回复。'
@@ -332,6 +354,8 @@ class DeeparkCompanion(Star):
         if command.startswith('忘记 '):
             key=command[3:].strip()
             self.store.forget(scope,user,None if key=='全部' else key,now)
+            if callable(on_forget):
+                on_forget()
             return '已删除本插件对应记忆和近期缓存，并阻止后台任务重新写回。AstrBot 原有聊天记录不在此删除范围内。'
         if command in ('安静','活跃'):
             if not admin:return '这个开关由配置的机器人管理员操作。'

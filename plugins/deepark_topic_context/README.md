@@ -1,6 +1,7 @@
 # DeepArk Topic Context v0.1.0
 
-Status: development candidate; not installed or enabled in production.
+Status: v0.1.0 was released to production on 2026-11-30 from `554f84c` and
+is in use. Production configuration controls activation and authorized groups.
 Target: AstrBot 4.29.3 / Python 3.12.15.
 
 ## Behavior
@@ -50,6 +51,41 @@ No classifier calls occur with default settings. Enabled real use can incur mode
 costs; this delivery only tests a fake provider. Semantic accuracy needs separately
 agreed model evaluation; fake-provider tests verify mechanics, not model accuracy.
 
+## Image messages in development
+
+Set the optional image_provider_id to an explicitly configured vision-capable
+provider. The default empty value keeps the text-only behavior. The topic
+classifier continues to use classifier_provider_id, which can be a text model.
+
+In an authorized group, the plugin asks the vision provider for a short
+description of visible subjects and relevant readable text. It uses up to two
+top-level images per message, each at most 4 MiB, from local files already
+prepared by AstrBot. The vision request has a five-second timeout, two global
+concurrent slots, and a separate quota ledger using the classifier's configured
+group interval and hourly limit and the same 120/hour global cap. Unavailable
+images, exhausted quotas, empty descriptions or provider failures fall back to
+any original text in the message.
+
+Both image-only messages and captions with images can contribute one message
+to topic evidence, including asides. The cache uses the SDK event creation
+time, before media preprocessing, to order messages. An older image whose
+preprocessing finishes after newer messages were classified stays as context. Companion
+evaluates the triggering image description with the same participation rules
+and quotas as text. Requests with only the current image use AstrBot's native
+image handling and configured tools. Requests enriched with topic history use
+the topic plugin's read-only tool set.
+
+The configured vision provider receives the image itself. Captions screened as
+sensitive before recognition are not submitted. The plugin screens returned
+descriptions before caching them. Raw images and descriptions are not stored
+in the plugin's database. The topic cache retains the description in memory,
+and companion records only a [图片] marker in its normal history for a recognized
+image without a caption. An image event invalidated by a reset while awaiting
+recognition cannot restore the caption to the companion's recent history.
+Disabling the plugin, evicting its cache, or failing the authorization read
+after image recognition lets a pending direct mention use the native reply path
+without topic enrichment.
+
 ## Configuration and integration
 
 `enabled=false`, `allowed_sessions=[]`, `classifier_provider_id=""` by default.
@@ -77,8 +113,10 @@ final language-model behavior is not a deterministic guarantee. Companion owns
 send and participation decisions. Delayed classification
 updates the cache for future replies. Successful AstrBot `/reset` and `/new`
 commands clear the transient topic cache and cancel pending classifier work.
-The cache also clears for `/deepark 忘记...` and for successful SDK-authorized
-LivingMemory `forget <id>` or `reset` commands, including mentions of the bot.
+Companion clears the topic cache after a successful local `/deepark 忘记...`
+deletion. A redirect to LivingMemory preserves the topic cache. Successful
+SDK-authorized LivingMemory `forget <id>` or `reset` commands also clear the
+cache, including when the command mentions the bot.
 The LivingMemory 2.7.3 bridge confirms success against its loaded translator.
 Failed commands and queries preserve the cache.
 Requests can use new messages from the topic epoch observed on arrival.
@@ -109,9 +147,9 @@ manual inspection. Record `git rev-parse HEAD` with actual results.
 ## Adoption and rollback
 
 User acceptance and code review precede merging and any separately authorized
-release. The plugin is added under its own production plugin directory only during
-that release; the companion source change must come from the same reviewed commit.
+release. The production topic directory is `astrbot_plugin_deepark_topic_context`.
+The companion source change must come from the same reviewed commit.
 Keep code/config backups separate from data. No database migration is introduced.
-For a later rollback, disable/remove the new plugin and restore the affected
-companion code/config from the release backup; do not restore chat databases.
-No deployment, restart, real-model benchmark or live QQ validation is included here.
+To disable image processing, clear the image provider ID. For a full rollback,
+restore affected code and configuration from the release backup and retain the
+chat database. A live image-model evaluation requires a separate verification window.

@@ -14,6 +14,11 @@
     "default": "",
     "description": "Explicit configured classifier provider. Enabled use makes bounded paid requests; tests mock it."
   },
+  "image_provider_id": {
+    "type": "string",
+    "default": "",
+    "description": "Optional vision-capable provider for image text and visual descriptions. Empty disables image recognition."
+  },
   "probe_interval_seconds": {
     "type": "int",
     "default": 10,

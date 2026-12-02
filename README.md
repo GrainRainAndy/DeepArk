@@ -7,7 +7,7 @@
 ```text
 plugins/
   deepark_companion/       # companion 插件完整源码、schema、metadata
-  deepark_topic_context/   # 待验收的话题上下文插件，默认禁用
+  deepark_topic_context/   # 生产已安装使用的话题上下文插件 v0.1.0
 resources/
   persona.txt             # 维护中的人设文本
 scripts/
@@ -23,7 +23,7 @@ docs/
   plans/                  # 后续重构计划
 ```
 
-新增插件放在 `plugins/<plugin_name>/`，保持插件内部相对导入。`plugins/deepark_companion/` 的内容对应服务器的 `astrbot_plugin_deepark_companion` 目录；仓库目录调整不改变线上目录和插件 ID。
+新增插件放在 `plugins/<plugin_name>/`，保持插件内部相对导入。`plugins/deepark_companion/` 和 `plugins/deepark_topic_context/` 分别对应服务器的 `astrbot_plugin_deepark_companion` 和 `astrbot_plugin_deepark_topic_context` 目录。
 
 ## 开发与测试
 
