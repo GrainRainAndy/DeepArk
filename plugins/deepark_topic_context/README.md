@@ -51,10 +51,10 @@ No classifier calls occur with default settings. Enabled real use can incur mode
 costs; this delivery only tests a fake provider. Semantic accuracy needs separately
 agreed model evaluation; fake-provider tests verify mechanics, not model accuracy.
 
-## Image messages in development
+## Image messages
 
-Set the optional image_provider_id to an explicitly configured vision-capable
-provider. The default empty value keeps the text-only behavior. The topic
+Image support was deployed on 2026-12-02 from `1371a08` with an empty image
+provider ID. Set the optional image_provider_id to a vision-capable provider. The default empty value keeps the text-only behavior. The topic
 classifier continues to use classifier_provider_id, which can be a text model.
 
 In an authorized group, the plugin asks the vision provider for a short
