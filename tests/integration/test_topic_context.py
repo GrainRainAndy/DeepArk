@@ -454,6 +454,60 @@ class TopicAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["text"] for r in companion.store.history(self.scope, time.time())],
                          ["请看这张图"])
 
+    async def test_image_authorization_error_preserves_native_reply_unless_reset(self):
+        from astrbot.core.agent.tool import FunctionTool, ToolSet
+
+        self.bot.config.update(image_provider_id="fake-vision", classifier_provider_id="")
+        companion = self.companion_for_forget()
+        tool = FunctionTool(
+            name="recall_long_term_memory", description="Synthetic recall",
+            parameters={"type": "object", "properties": {}},
+        )
+        tools = ToolSet(tools=[tool])
+        self.provider.side_effect = None
+        self.provider.return_value = LLMResponse(
+            role="assistant", completion_text='{"description":"不可使用的识别结果"}',
+        )
+
+        for reset_during_read in (False, True):
+            with self.subTest(reset_during_read=reset_during_read):
+                self.bot.image_probes = ProbeSchedule()
+                event = self.event(f"image-{reset_during_read}", "请看这张图", addressed=True)
+                event.get_message_str = lambda: "请看这张图"
+                path = self.attach_image(event)
+
+                checks = 0
+
+                async def check(_event):
+                    nonlocal checks
+                    checks += 1
+                    if checks == 1:
+                        return True
+                    if reset_during_read:
+                        reset = self.event("reset", "/reset", addressed=True)
+                        reset.set_extra("_clean_group_context_session", True)
+                        await self.bot.clear_confirmed_group_reset(reset)
+                    raise OSError("synthetic authorization read failure")
+
+                with patch.object(self.bot, "allowed", side_effect=check) as allow:
+                    await self.bot.observe(event)
+                self.assertEqual(allow.await_count, 2)
+                self.assertNotIn(self.scope, self.bot.store.sessions)
+                self.assertIsNone(event.get_extra("deepark_topic_image_text"))
+
+                async for _ in companion.observe(event):
+                    self.fail("Expected the normal native reply flow")
+                if reset_during_read:
+                    event.should_call_llm.assert_called_with(True)
+                else:
+                    event.should_call_llm.assert_not_called()
+                    self.assertTrue(event.is_at_or_wake_command)
+                    request = ProviderRequest(system_prompt="persona", image_urls=[path], func_tool=tools)
+                    await self.bot.inject(event, request)
+                    self.assertIs(request.func_tool, tools)
+                    self.assertEqual(request.image_urls, [path])
+                    self.assertEqual(request.system_prompt, "persona")
+
     async def test_cancelled_image_releases_waiting_text_for_classification(self):
         self.bot.config["image_provider_id"] = "fake-vision"
         started = asyncio.Event()

@@ -82,8 +82,9 @@ in the plugin's database. The topic cache retains the description in memory,
 and companion records only a [图片] marker in its normal history for a recognized
 image without a caption. An image event invalidated by a reset while awaiting
 recognition cannot restore the caption to the companion's recent history.
-Disabling the plugin or evicting its cache lets a pending direct mention use
-the native reply path without topic enrichment.
+Disabling the plugin, evicting its cache, or failing the authorization read
+after image recognition lets a pending direct mention use the native reply path
+without topic enrichment.
 
 ## Configuration and integration
 

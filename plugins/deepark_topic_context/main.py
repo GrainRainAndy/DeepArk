@@ -329,7 +329,11 @@ class DeeparkTopicContext(Star):
                     if was_reset():
                         event.should_call_llm(True)
                     return
-                authorized = await self.allowed(event)
+                try:
+                    authorized = await self.allowed(event)
+                except Exception as exc:
+                    logger.warning("topic image authorization unavailable: %s", type(exc).__name__)
+                    authorized = False
                 if not self.matches_epoch(scope, token):
                     if was_reset():
                         event.should_call_llm(True)
