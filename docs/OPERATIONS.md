@@ -12,7 +12,7 @@
 
 ## 连接与配置
 
-SSH 目标、生产根目录、操作账号、端口及备份位置以团队受限运维记录为准。各自通过本机配置设置 `PRODUCTION_SSH_HOST`，其值可为个人 SSH 别名。已有 `AGENTS.local.md` 可用于保存个人别名和记录入口。
+SSH 目标、生产根目录、操作账号、端口及备份位置以团队受限运维记录为准。在本机 `~/.ssh/config` 定义 SSH 别名。在 DeepArk 检出根目录的 `.env.local` 写入 `PRODUCTION_SSH_HOST=your-ssh-alias`，将示例值替换为自己的 SSH 别名。`.env.local` 已由 Git 忽略，供当前检出使用。`AGENTS.local.md` 记录受限运维记录入口和本机说明。
 
 - 插件部署目录为 AstrBot 数据目录下的 `plugins/astrbot_plugin_deepark_companion` 和 `plugins/astrbot_plugin_deepark_topic_context`。
 - 插件配置在 AstrBot 数据目录的 `config/` 下，生产服务配置由发布人按受限记录定位。
@@ -20,11 +20,14 @@ SSH 目标、生产根目录、操作账号、端口及备份位置以团队受�
 
 ## 只读核对
 
-先设置 `PRODUCTION_SSH_HOST`。以下示例使用需要 `sudo` 的 Docker 环境，实际权限以受限记录为准。
+在 DeepArk 检出根目录执行以下命令。子 Shell 只为本次检查加载你维护的 `.env.local`。示例适用于需要 `sudo` 的 Docker 环境，实际权限以受限记录为准。
 
 ```sh
-ssh "${PRODUCTION_SSH_HOST:?设置生产 SSH 目标}" 'sudo -n docker ps --format "{{.Names}}\t{{.Image}}\t{{.Status}}"'
-ssh "${PRODUCTION_SSH_HOST:?设置生产 SSH 目标}" 'sudo -n docker inspect astrbot --format "{{.Image}}"'
+(
+  . ./.env.local || exit 1
+  ssh "${PRODUCTION_SSH_HOST:?设置生产 SSH 目标}" 'sudo -n docker ps --format "{{.Names}}\t{{.Image}}\t{{.Status}}"'
+  ssh "${PRODUCTION_SSH_HOST:?设置生产 SSH 目标}" 'sudo -n docker inspect astrbot --format "{{.Image}}"'
+)
 ```
 
 检查结果对外记录必要字段、校验值和脱敏计数。原始配置、完整 Docker inspect 和聊天日志留在受限环境。

@@ -4,7 +4,7 @@
 
 Read `README.md`, `CONTRIBUTING.md`, `docs/OPERATIONS.md`, and `docs/TESTING.md` before work. Developers may choose their checkout paths. Use a separate checkout or worktree for concurrent tasks and preserve other developers' directories.
 
-If `AGENTS.local.md` exists at the repository root, read it for developer-specific setup. Keep personal SSH aliases and checkout locations there. The team rules apply to all checkouts.
+If `AGENTS.local.md` exists at the repository root, read it for developer-specific setup. Keep personal checkout notes and the restricted operations record entry point there. The team rules apply to all checkouts.
 
 ## Code and verification
 
@@ -16,7 +16,7 @@ If `AGENTS.local.md` exists at the repository root, read it for developer-specif
 
 ## Production
 
-- Obtain production connection details and deployment paths from the restricted operations record. Set the operator's SSH target through `PRODUCTION_SSH_HOST` when following the shared runbook.
+- Obtain production connection details and deployment paths from the restricted operations record. Follow the shared runbook to load this checkout’s ignored `.env.local` for `PRODUCTION_SSH_HOST`.
 - Routine development does not authorize deployment, configuration changes, restart, or live message sends. Follow the current task's explicit scope and existing session authorization.
 - No separate test QQ is planned. Use synthetic inputs, fake sends and temporary storage. Use isolated tests without a production OneBot connection or a second QQ login.
 - Never print credentials or copy production credentials/chat databases into the repository or onto a developer's computer.
