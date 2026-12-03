@@ -174,14 +174,11 @@ class Store:
             self.db.execute('INSERT OR REPLACE INTO followup_probes VALUES (?,?,?,?)',(scope,started,count+1,now))
         return True
 
-    def plus_one_allowed(self, scope, now, *, session_scope=None):
-        local = datetime.datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai"))
-        if not self.in_hours(local.hour):
-            return False
+    def is_muted(self, scope, *, session_scope=None):
         muted = self.db.execute(
             "SELECT 1 FROM sessions WHERE scope IN (?, ?) AND muted=1", (scope, session_scope),
         ).fetchone()
-        return muted is None
+        return muted is not None
 
     def reserve_reply(self,scope,now):
         """Rolling-hour reservation per logical AI reply; failed sends stay counted."""

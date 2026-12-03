@@ -221,6 +221,10 @@ class DeeparkCompanion(Star):
                 return []
         return parts
 
+    def plus_one_enabled_for(self, group_scope):
+        sessions = self.config.get("qq_plus_one_sessions", [])
+        return bool(self.config.get("qq_plus_one_enabled") and isinstance(sessions, list) and group_scope in sessions)
+
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=250)
     async def observe_plus_one(self, event: AstrMessageEvent):
         group = event.get_group_id()
@@ -236,7 +240,7 @@ class DeeparkCompanion(Star):
             self.plus_one_locks[group_scope] = lock
         # Keep authorization and observation in listener entry order per group.
         async with lock:
-            if not self.config.get("qq_plus_one_enabled"):
+            if not self.plus_one_enabled_for(group_scope):
                 self.plus_one.interrupt(group_scope)
                 return
             if not await self.allowed(scope, group):
@@ -266,7 +270,7 @@ class DeeparkCompanion(Star):
         if (
             run is None
             or self.config.get("dry_run", True)
-            or not self.store.plus_one_allowed(group_scope, time.time(), session_scope=scope)
+            or self.store.is_muted(group_scope, session_scope=scope)
         ):
             return
         if text.strip() and not await self.output_allowed(scope, text):
@@ -275,13 +279,12 @@ class DeeparkCompanion(Star):
             return
         async with lock:
             now = monotonic()
-            wall_now = time.time()
             if (
-                not self.config.get("qq_plus_one_enabled")
+                not self.plus_one_enabled_for(group_scope)
                 or self.config.get("dry_run", True)
                 or not self.group_config_allows(scope, group)
                 or not self.plus_one.ready(group_scope, run, now)
-                or not self.store.plus_one_allowed(group_scope, wall_now, session_scope=scope)
+                or self.store.is_muted(group_scope, session_scope=scope)
             ):
                 return
             self.plus_one.record_attempt(group_scope, now)
@@ -323,7 +326,7 @@ class DeeparkCompanion(Star):
                 on_forget=get_extra('deepark_topic_confirm_forget'),
             )
             if (command in ('安静', '活跃') and event.is_admin()
-                    and self.config.get('qq_plus_one_enabled') and event.get_platform_name() == 'aiocqhttp'):
+                    and event.get_platform_name() == 'aiocqhttp'):
                 group_scope = f"{event.get_platform_id()}:GroupMessage:{event.get_group_id()}"
                 if group_scope != scope:
                     self.store.mute(group_scope, command == '安静')
@@ -680,8 +683,7 @@ class DeeparkCompanion(Star):
             return False
         scope=event.unified_msg_origin
         if self.config.get('dry_run',True) or not self.config.get('enabled',True):return False
-        row=self.store.db.execute('SELECT muted FROM sessions WHERE scope=?',(scope,)).fetchone()
-        if row and row[0]:return False
+        if self.store.is_muted(scope):return False
         history=self.store.history(scope,time.time())
         snapshot=event.get_extra('deepark_participation_snapshot',0)
         if not history or any(x['subject']=='@bot' and x['at']>snapshot for x in history):return False
