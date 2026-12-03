@@ -1,6 +1,7 @@
 import asyncio
 import time
 import unittest
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from weakref import WeakValueDictionary
@@ -21,6 +22,7 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         await support.AdapterTests.asyncSetUp(self)
         self.bot.config["qq_plus_one_enabled"] = True
+        self.bot.config["qq_plus_one_sessions"] = [self.scope]
         self.bot.store.policy.update(active_start_hour=0, active_end_hour=24)
         self.bot.plus_one = PlusOneTracker()
         self.bot.plus_one_locks = WeakValueDictionary()
@@ -132,8 +134,24 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
             await self.emit(message_id, [Plain("  ")])
         self.send_group_msg.assert_not_awaited()
 
+    async def test_plus_one_is_available_during_proactive_quiet_hours(self):
+        self.bot.store.policy.update(active_start_hour=9, active_end_hour=4)
+        quiet_time = datetime(2026, 12, 3, 22, tzinfo=timezone.utc).timestamp()
+        with patch("plugins.deepark_companion.main.time.time", return_value=quiet_time):
+            await self.emit("m1", [Plain("同一句")])
+            await self.emit("m2", [Plain("同一句")])
+        self.send_group_msg.assert_awaited_once()
+
+    async def test_other_authorized_groups_stay_disabled_without_a_plus_one_entry(self):
+        self.native["platform_settings"]["id_whitelist"].append("43")
+        self.bot.config["qq_plus_one_sessions"] = [self.scope]
+        await self.emit("m1", [Plain("同一句")], group="43")
+        await self.emit("m2", [Plain("同一句")], group="43")
+        self.send_group_msg.assert_not_awaited()
+
     async def test_other_groups_wake_commands_and_nonrepeatable_messages_break_or_isolate(self):
         self.native["platform_settings"]["id_whitelist"].append("43")
+        self.bot.config["qq_plus_one_sessions"].append("qq:GroupMessage:43")
         await self.emit("m1", [Plain("同一句")])
         await self.emit("m1", [Plain("同一句")], group="43")
         await self.emit("m2", [At(qq="bot"), Plain("同一句")], wake=True)

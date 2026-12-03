@@ -14,6 +14,11 @@
     "description": "在已授权 QQ 群里原样跟发连续重复的纯文本或内置表情，同一段每180秒最多一次",
     "default": false
   },
+  "qq_plus_one_sessions": {
+    "type": "list",
+    "description": "QQ +1 专用群白名单，填完整群会话 UMO",
+    "default": []
+  },
   "dry_run": {
     "type": "bool",
     "description": "只计算主动发言，不发送；部署验证阶段使用",
