@@ -9,6 +9,11 @@
     "description": "允许低频插话和自主开题",
     "default": false
   },
+  "qq_plus_one_enabled": {
+    "type": "bool",
+    "description": "在已授权 QQ 群里原样跟发连续重复的纯文本或内置表情，每段最多一次",
+    "default": false
+  },
   "dry_run": {
     "type": "bool",
     "description": "只计算主动发言，不发送；部署验证阶段使用",
@@ -127,7 +132,7 @@
   "group_reply_hourly_limit": {
     "type": "int",
     "default": 300,
-    "description": "每群滚动60分钟AI回复轮次预留上限，0关闭，最多300；文字/表情拆分为同一轮"
+    "description": "每群滚动60分钟群聊回复轮次预留上限，含AI回复和QQ +1，0关闭，最多300"
   },
   "participation_probe_hourly_limit": {
     "type": "int",

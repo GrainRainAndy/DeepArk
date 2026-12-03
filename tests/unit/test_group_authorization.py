@@ -1,13 +1,14 @@
 """Exercise the production authorization method without starting AstrBot."""
 import ast
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 import unittest
 
 
 tree = ast.parse((Path(__file__).parents[2] / 'plugins/deepark_companion/main.py').read_text())
 klass = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'DeeparkCompanion')
-method = next(n for n in klass.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'allowed')
+methods = [n for n in klass.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+           and n.name in {'allowed', 'group_config_allows'}]
 
 
 class AuthorizationTests(unittest.IsolatedAsyncioTestCase):
@@ -18,10 +19,11 @@ class AuthorizationTests(unittest.IsolatedAsyncioTestCase):
         async def get_async(**kwargs):
             return self.session if kwargs['key'] == 'session_service_config' else {}
         namespace = {'sp': SimpleNamespace(get_async=get_async)}
-        exec(compile(ast.Module(body=[method], type_ignores=[]), 'allowed', 'exec'), namespace)
+        exec(compile(ast.Module(body=methods, type_ignores=[]), 'allowed', 'exec'), namespace)
         self.allowed = namespace['allowed']
         self.owner = SimpleNamespace(config={'enabled': True, 'allow_groups': ['old-group']},
                                      context=SimpleNamespace(get_config=lambda scope: self.settings))
+        self.owner.group_config_allows = MethodType(namespace['group_config_allows'], self.owner)
 
     async def test_whitelist_addition_and_removal_take_effect_immediately(self):
         self.assertTrue(await self.allowed(self.owner, self.scope, '123'))

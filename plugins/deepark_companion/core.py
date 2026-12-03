@@ -46,6 +46,9 @@ class Store:
           scope TEXT,subject TEXT,key TEXT,PRIMARY KEY(scope,subject,key));
         CREATE TABLE IF NOT EXISTS revisions (scope TEXT PRIMARY KEY, revision INTEGER DEFAULT 0);
         CREATE TABLE IF NOT EXISTS followups (scope TEXT PRIMARY KEY, started REAL, last_bot REAL, count INTEGER DEFAULT 0, last_attempt REAL DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS plus_one_runs (
+          scope TEXT PRIMARY KEY, run_id TEXT NOT NULL, signature TEXT,
+          matched INTEGER NOT NULL, attempted INTEGER NOT NULL, recent_ids TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reply_reservations (scope TEXT, at REAL);
         CREATE INDEX IF NOT EXISTS reply_reservations_scope_at ON reply_reservations(scope,at);
         CREATE TABLE IF NOT EXISTS followup_probes (scope TEXT PRIMARY KEY, started REAL, count INTEGER, last_attempt REAL);
@@ -133,7 +136,11 @@ class Store:
 
     def bot_spoke(self, scope, now):
         with self.db:
-            self.db.execute('UPDATE sessions SET last_bot=? WHERE scope=?',(now,scope))
+            self.db.execute(
+                "INSERT INTO sessions(scope,last_bot) VALUES (?,?) "
+                "ON CONFLICT(scope) DO UPDATE SET last_bot=MAX(last_bot,excluded.last_bot)",
+                (scope, now),
+            )
 
     def record_bot(self, scope, text, now, continuation=False):
         text=safe_text(text,600)
@@ -170,14 +177,68 @@ class Store:
             self.db.execute('INSERT OR REPLACE INTO followup_probes VALUES (?,?,?,?)',(scope,started,count+1,now))
         return True
 
-    def reserve_reply(self,scope,now):
-        """Rolling-hour reservation per logical AI reply; failed sends stay counted."""
+    def observe_plus_one(self, scope, message_id, signature):
+        """Track a run of identical events and return its ID when it can be repeated."""
         with self.db:
-            self.db.execute('BEGIN IMMEDIATE')
-            self.db.execute('DELETE FROM reply_reservations WHERE at<=?',(now-3600,))
-            count=self.db.execute('SELECT COUNT(*) FROM reply_reservations WHERE scope=?',(scope,)).fetchone()[0]
-            if count>=self.setting('group_reply_hourly_limit',300,0,300):return False
-            self.db.execute('INSERT INTO reply_reservations VALUES (?,?)',(scope,now))
+            self.db.execute("BEGIN IMMEDIATE")
+            prior = self.db.execute("SELECT * FROM plus_one_runs WHERE scope=?", (scope,)).fetchone()
+            seen = json.loads(prior["recent_ids"]) if prior else []
+            if message_id in seen:
+                return None
+            same_run = signature is not None and prior is not None and prior["signature"] == signature
+            run_id = prior["run_id"] if same_run else message_id
+            attempted = prior["attempted"] if same_run else 0
+            recent_ids = json.dumps([*seen[-63:], message_id])
+            self.db.execute(
+                "INSERT OR REPLACE INTO plus_one_runs VALUES (?, ?, ?, ?, ?, ?)",
+                (scope, run_id, signature, same_run, attempted, recent_ids),
+            )
+        if same_run and not attempted:
+            return run_id
+        return None
+
+    def interrupt_plus_one(self, scope):
+        with self.db:
+            self.db.execute("UPDATE plus_one_runs SET signature=NULL, matched=0 WHERE scope=?", (scope,))
+
+    def plus_one_allowed(self, scope, now, *, session_scope=None):
+        local = datetime.datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai"))
+        if not self.in_hours(local.hour):
+            return False
+        muted = self.db.execute(
+            "SELECT 1 FROM sessions WHERE scope IN (?, ?) AND muted=1", (scope, session_scope),
+        ).fetchone()
+        return muted is None
+
+    def reserve_plus_one(self, scope, run_id, now, *, session_scope=None):
+        """Claim the run and the shared group quota in the same transaction."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            run = self.db.execute(
+                "SELECT 1 FROM plus_one_runs WHERE scope=? AND run_id=? AND matched=1 AND attempted=0",
+                (scope, run_id),
+            ).fetchone()
+            if (run is None
+                    or not self.plus_one_allowed(scope, now, session_scope=session_scope)
+                    or not self._reserve_reply(scope, now)):
+                return False
+            self.db.execute("UPDATE plus_one_runs SET attempted=1 WHERE scope=?", (scope,))
+        return True
+
+    def reserve_reply(self, scope, now):
+        """Rolling-hour reservation per logical group reply; failed sends stay counted."""
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            return self._reserve_reply(scope, now)
+
+    def _reserve_reply(self, scope, now):
+        self.db.execute("DELETE FROM reply_reservations WHERE at<=?", (now - 3600,))
+        count = self.db.execute(
+            "SELECT COUNT(*) FROM reply_reservations WHERE scope=?", (scope,),
+        ).fetchone()[0]
+        if count >= self.setting("group_reply_hourly_limit", 300, 0, 300):
+            return False
+        self.db.execute("INSERT INTO reply_reservations VALUES (?,?)", (scope, now))
         return True
 
     def can_deliver(self, scope, now):
