@@ -12,6 +12,7 @@ from astrbot.core.platform.message_type import MessageType
 from astrbot.core.platform.platform_metadata import PlatformMetadata
 from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_message_event import AiocqhttpMessageEvent
 
+from plugins.deepark_companion.plus_one import PlusOneTracker
 from tests.integration import test_adapter as support
 
 
@@ -20,6 +21,7 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
         await support.AdapterTests.asyncSetUp(self)
         self.bot.config["qq_plus_one_enabled"] = True
         self.bot.store.policy.update(active_start_hour=0, active_end_hour=24)
+        self.bot.plus_one = PlusOneTracker()
         self.bot.plus_one_locks = WeakValueDictionary()
         self.send_group_msg = AsyncMock()
         metrics = patch("astrbot.core.platform.astr_message_event.Metric.upload", new_callable=AsyncMock)
@@ -73,9 +75,31 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
             ("m4", 181, 2),
             ("m5", 182, 2),
         ):
-            with patch("plugins.deepark_companion.main.time.time", return_value=now + elapsed):
+            with patch("plugins.deepark_companion.main.monotonic", return_value=now + elapsed):
                 await self.emit(message_id, [Plain("同一句")])
             self.assertEqual(self.send_group_msg.await_count, expected_count, message_id)
+
+    async def test_previous_message_expires_after_180_seconds_of_inactivity(self):
+        now = 1_800_000_000.0
+        for message_id, elapsed, expected_count in (
+            ("m1", 0, 0),
+            ("m2", 180, 0),
+            ("m3", 181, 1),
+        ):
+            with patch("plugins.deepark_companion.main.monotonic", return_value=now + elapsed):
+                await self.emit(message_id, [Plain("同一句")])
+            self.assertEqual(self.send_group_msg.await_count, expected_count, message_id)
+
+    async def test_restart_starts_a_new_repeat_sequence_with_the_same_database(self):
+        await self.emit("m1", [Plain("同一句")])
+        await self.emit("m2", [Plain("同一句")])
+        self.assertEqual(self.send_group_msg.await_count, 1)
+
+        self.bot.plus_one = PlusOneTracker()
+        await self.emit("m3", [Plain("同一句")])
+        self.assertEqual(self.send_group_msg.await_count, 1)
+        await self.emit("m4", [Plain("同一句")])
+        self.assertEqual(self.send_group_msg.await_count, 2)
 
     async def test_raw_text_whitespace_is_preserved_despite_adapter_normalization(self):
         def incoming(mid, raw_text):

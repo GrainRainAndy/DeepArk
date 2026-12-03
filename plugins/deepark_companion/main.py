@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import time
+from time import monotonic
 from weakref import WeakValueDictionary
 
 from astrbot.api import logger, sp
@@ -13,6 +14,7 @@ from astrbot.api.provider import ProviderRequest, LLMResponse
 from astrbot.core.message.components import Reply, At, Face, Plain
 
 from .core import Store, safe_text
+from .plus_one import PlusOneTracker
 from . import news, trends, social
 from .batch_bridge import BatchBridge
 from .reply_guard import has_draft_leak
@@ -27,6 +29,7 @@ class DeeparkCompanion(Star):
         self.public_profiles = public_profile.PublicProfiles(Path('data/plugin_data/deepark_companion/public_profiles.db'))
         self.tasks = set()
         self.busy = set()
+        self.plus_one = PlusOneTracker()
         self.plus_one_locks = WeakValueDictionary()
         self.extraction_at = {}
         self.semaphore = asyncio.Semaphore(2)
@@ -224,14 +227,14 @@ class DeeparkCompanion(Star):
         # Keep authorization and observation in listener entry order per group.
         async with lock:
             if not self.config.get("qq_plus_one_enabled"):
-                self.store.interrupt_plus_one(group_scope)
+                self.plus_one.interrupt(group_scope)
                 return
             if not await self.allowed(scope, group):
-                self.store.interrupt_plus_one(group_scope)
+                self.plus_one.interrupt(group_scope)
                 return
             message_id = getattr(event.message_obj, "message_id", None)
             if message_id is None or message_id == "":
-                self.store.interrupt_plus_one(group_scope)
+                self.plus_one.interrupt(group_scope)
                 return
             parts = self.plus_one_parts(event.message_obj)
             text = "".join(part.text for part in parts if isinstance(part, Plain))
@@ -249,9 +252,9 @@ class DeeparkCompanion(Star):
             ):
                 payload = json.dumps([part.toDict() for part in parts], ensure_ascii=False)
                 signature = hashlib.sha256(payload.encode()).hexdigest()
-            run_id = self.store.observe_plus_one(group_scope, str(message_id), signature, time.time())
+            run = self.plus_one.observe(group_scope, str(message_id), signature, monotonic())
         if (
-            run_id is None
+            run is None
             or self.config.get("dry_run", True)
             or not self.store.plus_one_allowed(group_scope, time.time(), session_scope=scope)
         ):
@@ -261,13 +264,18 @@ class DeeparkCompanion(Star):
         if not await self.allowed(scope, group):
             return
         async with lock:
+            now = monotonic()
+            wall_now = time.time()
             if (
                 not self.config.get("qq_plus_one_enabled")
                 or self.config.get("dry_run", True)
                 or not self.group_config_allows(scope, group)
-                or not self.store.reserve_plus_one(group_scope, run_id, time.time(), session_scope=scope)
+                or not self.plus_one.ready(group_scope, run, now)
+                or not self.store.plus_one_allowed(group_scope, wall_now, session_scope=scope)
+                or not self.store.reserve_reply(group_scope, wall_now)
             ):
                 return
+            self.plus_one.record_attempt(group_scope, now)
         # Prevent an additional model reply to the event that won the reservation.
         event.set_extra("deepark_plus_one_attempted", True)
         event.should_call_llm(True)
@@ -729,6 +737,7 @@ class DeeparkCompanion(Star):
     async def scheduler(self):
         while True:
             await asyncio.sleep(300)
+            self.plus_one.expire(monotonic())
             if not self.config.get('proactive_enabled') or time.time()-self.started<1800:continue
             for scope in self.store.scopes():
                 if scope in self.busy:continue
