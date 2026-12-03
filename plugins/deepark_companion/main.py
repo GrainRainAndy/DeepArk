@@ -223,7 +223,11 @@ class DeeparkCompanion(Star):
 
     def plus_one_enabled_for(self, group_scope):
         sessions = self.config.get("qq_plus_one_sessions", [])
-        return bool(self.config.get("qq_plus_one_enabled") and isinstance(sessions, list) and group_scope in sessions)
+        return bool(
+            self.config.get("qq_plus_one_enabled")
+            and isinstance(sessions, list)
+            and (sessions == ["*"] or group_scope in sessions)
+        )
 
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=250)
     async def observe_plus_one(self, event: AstrMessageEvent):

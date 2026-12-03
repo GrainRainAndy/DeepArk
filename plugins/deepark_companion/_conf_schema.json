@@ -16,7 +16,7 @@
   },
   "qq_plus_one_sessions": {
     "type": "list",
-    "description": "QQ +1 专用群白名单，填完整群会话 UMO",
+    "description": "QQ +1 群范围，填完整群会话 UMO，或仅填写 * 以跟随 AstrBot 已授权的 QQ 群",
     "default": []
   },
   "dry_run": {
