@@ -132,7 +132,7 @@
   "group_reply_hourly_limit": {
     "type": "int",
     "default": 300,
-    "description": "每群滚动60分钟群聊回复轮次预留上限，含AI回复和QQ +1，0关闭，最多300"
+    "description": "每群滚动60分钟AI回复轮次预留上限，0关闭，最多300；文字/表情拆分为同一轮"
   },
   "participation_probe_hourly_limit": {
     "type": "int",

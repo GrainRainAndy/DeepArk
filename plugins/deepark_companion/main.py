@@ -272,7 +272,6 @@ class DeeparkCompanion(Star):
                 or not self.group_config_allows(scope, group)
                 or not self.plus_one.ready(group_scope, run, now)
                 or not self.store.plus_one_allowed(group_scope, wall_now, session_scope=scope)
-                or not self.store.reserve_reply(group_scope, wall_now)
             ):
                 return
             self.plus_one.record_attempt(group_scope, now)

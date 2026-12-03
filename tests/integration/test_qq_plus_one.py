@@ -1,4 +1,5 @@
 import asyncio
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -214,12 +215,20 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reads, 3)
         self.send_group_msg.assert_not_awaited()
 
+    async def test_plus_one_does_not_consume_or_depend_on_the_hourly_reply_quota(self):
+        self.bot.store.policy["group_reply_hourly_limit"] = 1
+        self.assertTrue(self.bot.store.reserve_reply(self.scope, time.time()))
+        await self.emit("m1", [Plain("同一句")])
+        await self.emit("m2", [Plain("同一句")])
+        self.send_group_msg.assert_awaited_once()
+        reservations = self.bot.store.db.execute("SELECT COUNT(*) FROM reply_reservations").fetchone()[0]
+        self.assertEqual(reservations, 1)
+
     async def test_unique_sessions_still_share_the_qq_group_run(self):
         first = self.event("m1", [Plain("同一句")], user="u1")
         second = self.event("m2", [Plain("同一句")], user="u2")
         first.session_id = "u1_42"
         second.session_id = "u2_42"
-        self.bot.store.policy["group_reply_hourly_limit"] = 1
         self.native["platform_settings"]["id_whitelist"] = [self.scope]
         self.assertNotEqual(first.unified_msg_origin, second.unified_msg_origin)
         await self.bot.observe_plus_one(first)
@@ -229,4 +238,4 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
             event = self.event(mid, [Plain("下一句")], user=sender)
             event.session_id = f"{sender}_42"
             await self.bot.observe_plus_one(event)
-        self.send_group_msg.assert_awaited_once()
+        self.assertEqual(self.send_group_msg.await_count, 2)

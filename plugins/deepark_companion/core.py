@@ -183,17 +183,14 @@ class Store:
         ).fetchone()
         return muted is None
 
-    def reserve_reply(self, scope, now):
-        """Rolling-hour reservation per logical group reply; failed sends stay counted."""
+    def reserve_reply(self,scope,now):
+        """Rolling-hour reservation per logical AI reply; failed sends stay counted."""
         with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
-            self.db.execute("DELETE FROM reply_reservations WHERE at<=?", (now - 3600,))
-            count = self.db.execute(
-                "SELECT COUNT(*) FROM reply_reservations WHERE scope=?", (scope,),
-            ).fetchone()[0]
-            if count >= self.setting("group_reply_hourly_limit", 300, 0, 300):
-                return False
-            self.db.execute("INSERT INTO reply_reservations VALUES (?,?)", (scope, now))
+            self.db.execute('BEGIN IMMEDIATE')
+            self.db.execute('DELETE FROM reply_reservations WHERE at<=?',(now-3600,))
+            count=self.db.execute('SELECT COUNT(*) FROM reply_reservations WHERE scope=?',(scope,)).fetchone()[0]
+            if count>=self.setting('group_reply_hourly_limit',300,0,300):return False
+            self.db.execute('INSERT INTO reply_reservations VALUES (?,?)',(scope,now))
         return True
 
     def can_deliver(self, scope, now):
