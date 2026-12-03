@@ -1,0 +1,94 @@
+# 生产发布流水
+
+按时间倒序记录已经完成的发布。新增发布时记录日期、操作人、源码提交、插件版本或镜像标识、配置差异、测试及健康检查、实际文件校验值、备份记录编号和回滚范围。实际主机账号、连接详情、备份路径保存在受限运维记录中。当前运行事实和通用流程见[运维说明](../OPERATIONS.md)。
+
+## 2026-12-02 话题图片功能发布
+
+发布提交 `1371a08db45a16878dd09c749cf0c0536d938871`（PR #5），AstrBot 4.29.3。发布前对合并提交完成 100 项离线单测、130 项 SDK 集成测试和合成回放。部署时核对五个变更文件的 SHA-256，重启后两个插件成功加载，WebUI 返回 HTTP 200，OneBot 恢复活动连接。
+
+新增配置 `image_provider_id` 保持为空。文字话题与 companion 配置沿用原值。发布窗口未发送 QQ 测试消息。备份包含受影响的插件文件和两份插件配置。回滚恢复这些文件并重启 AstrBot，保留数据库。校验值、备份位置和具体回滚命令见该次受限发布记录。
+
+## 2026-11-30 文字话题上下文发布
+
+从 `554f84c` 发布 companion v0.6.0 和话题上下文插件 v0.1.0。初次安装保持默认禁用，启用需要明确授权群和已配置的分类模型。发布时核对插件文件校验值、插件加载和 WebUI HTTP 检查。OneBot 端口已监听，发布窗口未观测到活动连接。后续启用状态以[当前生产](../OPERATIONS.md)为准。
+
+回滚范围为话题插件及配套 companion 代码、配置。具体快照和恢复入口见该次受限发布记录。
+
+## 2026-11-29 生产目录授权
+
+- 已通过命名 ACL 授予指定操作账号读写权限，并为现有目录设置默认 ACL。应用使用限制模式创建文件或目录时，应核对实际权限。
+- 授权范围仅限生产根目录。核查或撤回权限前，在受限运维记录中确认目标账号及授权前的 ACL 快照。
+
+## 2026-11-28 生产目录迁移
+
+- AstrBot 和 SnowLuma 的 Compose 文件随生产目录迁移，旧路径保留兼容链接。AstrBot 对共享数据目录读写，SnowLuma 只读挂载该目录，旧 NapCat 容器停用。
+- 已确认迁移前后的数据目录 inode 与插件文件哈希一致，服务健康检查通过。迁移后曾等待 QQ 重新登录。登录后应复核 OneBot 连接。
+- 如需回退目录，从受限运维记录取得迁移前 Compose 备份及校验记录。协调停服后移动同一份数据，再恢复 Compose 路径并重建容器。保留迁移后写入的数据。
+
+## 2026-11-03 12:24 接话价值门槛修正
+
+继续本轮授权排查与发布：12:22:11 的 followup 因 value=0.3 小于 0.35 而被拦，尽管 addressed=0.9。去掉 followup 的内容价值门槛，并同步提示词明确普通短答可继续对话；保留 addressed≥0.6、interruption≤0.5、动作选择、有效分数及其他授权/节奏检查，interject/idle 不变。不是强制覆盖模型 skip。
+
+`python3 -m unittest discover -s tests/unit -v` 73 项通过；相同镜像的独立断网容器运行 `python -m unittest discover -s tests/integration -t . -v` 75 项通过。两次真实决策 API 合成输入验证：回答机器人问题得到 followup（0.8/0.2/0.1/0.1）并 accepted；明确叫另一群友得到 skip。未发送 QQ 测试消息。基线仍为 5cc888b 加工作区修改。
+
+仅更新 social.py，SHA256 `6904743ffb8de33ce6dd5533fb5599fe52e5f6fe53660fd35d0d4592f838a4e0`。备份 `<对应的 followup-value 备份目录>/` 含上一版文件及 manifest；回滚只恢复 social.py 并重启 AstrBot，不恢复数据库。
+
+发布复验：12:24:24 companion 初始化成功，12:24:31 SnowLuma WS 重连，AstrBot running、管理服务 HTTP 200，检查窗口未见 ERROR/Traceback。上线后已有决策日志，仍有 model_skip；不将服务健康和合成验证等同于所有自然接话已解决。
+
+## 2026-11-03 12:20 接话门槛补充修复
+
+用户反馈首轮修复无效。部署后诊断在 12:19:12 捕获模型 action=followup、addressed=0.65、interest=0.5、value=0.55、interruption=0.3，却被代码 0.75 的 addressed 门槛拒绝。另有 model_skip 记录，不声称此次修改能覆盖所有拒答。
+
+延续本轮上线授权，仅将 social.py 的 followup addressed 门槛从 0.75 改为 0.60；内容价值、打扰风险、指向他人限制和 interject 门槛不变。以实际数值编写 RED→GREEN 回归，`python3 -m unittest discover -s tests/unit -v` 72 项通过；同镜像独立断网容器运行 `python -m unittest discover -s tests/integration -t . -v` 74 项通过，新增用例走真实判断/唤醒/回复检查链路，只模拟模型 I/O。测试版本仍为基线 5cc888b 加工作区修改。
+
+备份 `<对应的 followup-threshold 备份目录>/` 含上一版 social.py 与前后哈希清单。回滚只恢复该文件并重启 AstrBot，不恢复数据库。部署前核验差异恰好为这一处阈值，social.py SHA256 为 `f06914999e4800ff1c0124bea0fa66a03e3159884fd4ed152be5f708c36b9607`；main.py 沿用上一轮。
+
+上线复验：12:21:15 companion 初始化成功，12:21:22 SnowLuma WS 重连；管理服务 HTTP 200、OneBot 恰好一条已建立的连接，检查窗口内无 ERROR/Traceback。使用已安装 social.py 回放该数值组合得到 followup / accepted。未发送真实 QQ 测试消息，尚未验证自然聊天端到端回复。
+
+## 2026-11-03 未 @ 连续接话修复发布
+
+用户明确授权备份、部署两个插件文件并重启 AstrBot。12:14（北京时间）已备份并更新 `main.py`、`social.py`，保留生产配置、数据库、其他插件及 SnowLuma 进程。部署前核验旧文件与排查时哈希一致，使用服务器文件锁串行执行；这是本次临时发布锁，不代表已建立统一发布系统。
+
+来源：基线 `5cc888b8e48335b1f36609538bf48d9a6a285bd2` 加已测试的未提交工作区修改；用户直接批准本次两文件发布。70 项离线单元测试和同镜像独立断网容器中的 73 项 SDK 回归通过。修复保留 20 条决策上下文、显式传递当前目标消息、明确无 @ 语义承接，并增加拒绝原因日志。180 秒窗口、10 分钟/12 次限制保持原值。
+
+备份：`<对应的 followup-context 备份目录>/`，包含原两文件及前后哈希清单。回滚仅将该目录的 `main.py`、`social.py` 恢复到 `data/plugins/astrbot_plugin_deepark_companion/` 后重启 AstrBot，不恢复数据库。执行回滚前核对是否已有后续更新。
+
+已部署 SHA256：
+- main.py：`8a0b66b806aa672acf41319357d2bab02e4ef41a7c70bef86be695a8f2d78ed5`
+- social.py：`016c58c072d16194fe283e3ef4ae44215b51c2e3db68f66b50e049ce8eb26547`
+
+发布后验证：AstrBot 于 12:14:14 重启，12:14:27 companion 初始化成功，12:14:34 SnowLuma 反向 WS 重连成功；两容器 running、RestartCount=0，管理服务 HTTP 200，AstrBot 恰好一条已建立的 OneBot 连接。启动后检查窗口内 AstrBot ERROR/Traceback 为 0，线上两文件 SHA256 与测试版本一致。重启期间 SnowLuma 的临时 ECONNREFUSED 随重连恢复。未主动发送 QQ 验收消息，连续自然群聊效果尚待用户实际使用验证。
+
+## 2026-11-03 SnowLuma 替换 NapCat（登录及只读链路验收通过）
+
+用户授权迁移协议端。服务器已完成配置切换；用户登录后，QQ 在线和只读接口验收通过，未主动发送真实消息测试。
+
+登录后复验通过：SnowLuma 在线状态正常，登录信息与配置一致，AstrBot 收到一条已建立的 OneBot 连接。容器运行状态和管理服务 HTTP 检查通过，检查窗口内未见 ERROR 或 Traceback。媒体功能仍待端到端验收。
+
+- SnowLuma 使用已导入的镜像，启动时使用 `docker compose up -d --pull never`。
+- Compose 让两个服务在共享网络通信，SnowLuma 只读挂载 AstrBot 数据目录以读取媒体文件。
+- SnowLuma 通过 OneBot 反向 WebSocket 连接 AstrBot。连接端点及凭据保存在服务原地配置中。
+- AstrBot 原适配器 ID、令牌及整个 `cmd_config.json` 均未改变，容器未重启。保留现有会话、插件、记忆及授权配置。
+- `napcat` 已停止，运行时重启策略为 `no`；`astrbot.yml` 中也设置 `restart: 'no'` 并加入 `legacy-napcat` profile，防止普通 Compose 启动重新启用。原容器、配置、QQ 数据均保留。
+
+迁移备份包括 Compose 文件、两个协议端的配置、AstrBot 配置及旧容器重启状态。实际恢复入口见受限运维记录。
+
+回退协议端前，确认 Compose 文件是否有后续改动。先停止 SnowLuma 并关闭其自动重启，再恢复经核对的 Compose 配置，最后恢复 NapCat 的重启策略并启动它。回退协议端沿用当前聊天数据库。
+
+参考：[SnowLuma 对接](https://snowluma.github.io/zh/docs/guide/connect-bot)、[SnowLuma 配置](https://snowluma.github.io/zh/docs/guide/configuration)、[AstrBot OneBot](https://docs.astrbot.app/en/platform/aiocqhttp.html)、[NapCat 接入](https://doc.napneko.icu/use/integration)。
+
+## 2026-10-28 主动插话阈值发布
+
+按用户要求，bot_quiet_seconds 由 60 改为 15，unsolicited_gap_seconds 由 120 改为 30；core 最小值/schema 默认值同步。interject 改为兴趣≥0.6、价值≥0.45、打扰≤0.4；followup/idle 评分及其他控制不变。兴趣计算与机制见 [群参与说明](../features/GROUP_PARTICIPATION.md)。
+
+发布来源：基于 `5cc888b` 的 `fix/participation-thresholds` 工作区修改，尚未提交。65 项离线测试通过；已部署代码与正式配置在临时数据库上验证冷却和评分边界通过。备份目录：`<对应的 participation-thresholds 备份目录>/`，含 core.py、social.py、schema 及插件配置。AstrBot 已重启。回滚仅恢复这三个插件文件和配置中的两个冷却字段，再重启；不恢复数据库，不覆盖后续无关配置变化。未向 QQ 发送验证消息。
+
+部署 core.py SHA256 `789302b28d75b89f41d76f049b543b43480aba86d6fc2288a1a265e0958c1f1c`；social.py SHA256 `61c979a9f92656a57e61ee17708b9cbee60af7ef129801ec7a5b661c9b71a473`。
+
+部署后连接检查：NapCat 在 10:39:02（早于本次 10:39:50 部署）记录 KickedOffLine，账号登录失效；截至 10:40:55 未见 OneBot 重连。需要重新登录 QQ 才能恢复真实收发，不能将本次代码验证视为在线群聊验收。
+
+10:43:18 OneBot 已重连（用户完成重新登录）；10:43:44 核对 companion 开启、dry_run=false、冷却为 15/30 秒。重连后暂未观察到新的主动参与判断，待自然群聊验证。
+
+## 2026-10-28 白名单同步发布
+
+基于 `07f51335f077cfc2415a6317f034e5168873915f` 的工作区修改，`python3 -m unittest discover -s tests -v` 共 63 项通过，`git diff --check` 通过。线上代码读取正式配置与只读会话状态验证：已授权的群允许、未列出的群拒绝；未发送测试消息。备份：`<对应的 companion-whitelist 备份目录>/`，含 main.py、schema 和插件配置；回滚只恢复这些文件并重启，不恢复数据库。部署 main.py SHA256：`df46193883c5a3ed790a5d6ac0b1fe8dba937fe23b7aa985f5bbbce0e6f32ea5`。公开资料授权仍由 `public_profile_sessions` 单独控制。

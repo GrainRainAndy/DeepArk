@@ -1,8 +1,8 @@
-> 历史资料：保留当时路径、命令和状态；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
+> 历史资料：保留当时的状态与操作记录，环境细节已脱敏；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
 
 # 当前第三方模型后端性能采样
 
-2026-10-27，北京时间约16:19–16:24。从 aliyun-ecs 直接请求 `https://llmapi.paratera.com/chat/completions`，模型 `DeepSeek-V4.1-Flash-1017`。读取现有配置密钥，未输出密钥；未改生产参数，未发送QQ消息。
+2026-10-27，北京时间约16:19–16:24。从生产服务器直接请求 `https://llmapi.paratera.com/chat/completions`，模型 `DeepSeek-V4.1-Flash-1017`。读取现有配置密钥，未输出密钥；未改生产参数，未发送QQ消息。
 
 共13次合成请求，每次最多384输出token，socket超时60秒。短聊天使用正式deepark人格与同一条合成用户消息，不包含真实聊天历史、插件工具和记忆；长输出采用简单重复文本，短提示41token。并发仅3路，是有上限的采样，不是服务容量压测。
 

@@ -1,4 +1,4 @@
-> 历史资料：保留当时路径、命令和状态；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
+> 历史资料：保留当时的状态与操作记录，环境细节已脱敏；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
 
 # 社区插件接入
 
@@ -8,4 +8,4 @@
 
 不运行参考包一键脚本，不安装其语音、唱歌及签名附加插件。密钥只在服务器配置及受限临时文件中使用，不打印。安装/测试不发布说说、不改资料、不主动发送测试消息。CPU服务器不加载本地embedding、TTS或视觉模型。
 
-已备份：/home/grainrain/astrbot-backups/ecosystem-20261027T075347Z/astrbot-data.tar.gz，SHA256 8a40d2ed955f12f4e8ba2884f1448866cd1a07e362f8e4866cb6ca8b388b2b97。
+已备份：<对应的 ecosystem 备份目录>/astrbot-data.tar.gz，SHA256 8a40d2ed955f12f4e8ba2884f1448866cd1a07e362f8e4866cb6ca8b388b2b97。

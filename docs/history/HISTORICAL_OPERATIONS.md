@@ -1,8 +1,8 @@
-> 历史资料：保留当时路径、命令和状态；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
+> 历史资料：保留当时的状态与操作记录，环境细节已脱敏；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
 
 # 历史运维记录（初始部署阶段）
 
-> 以下保留原文，仅用于追溯。旧状态、额度和回滚路径不可直接作为当前操作依据；参见 [当前运维](../OPERATIONS.md)。
+> 以下为历史记录，仅用于追溯。旧状态、额度和回滚路径不可直接作为当前操作依据；参见 [当前运维](../OPERATIONS.md)。
 
 # deepark 运维与验收
 
@@ -30,18 +30,11 @@
 
 ## 逐阶段回滚
 
-通过 `ssh aliyun-ecs` 登录，按需要执行对应脚本；会短暂重启AstrBot，不重启NapCat。
+对应的历史备份与脚本位置见受限运维记录。下列脚本执行时会短暂重启 AstrBot。
 
-```sh
-# 只回退最近的官网资讯代码升级，保留配置和记忆
-sudo sh /home/grainrain/astrbot-backups/companion-update-20261026T213218Z/rollback.sh
-
-# 停用整个自定义插件（移动代码及插件配置，保留记忆数据库）
-sudo sh /home/grainrain/astrbot-backups/companion-20261026T213051Z/rollback.sh
-
-# 恢复多模态部署前的完整cmd_config.json；会覆盖此后主配置变动
-sudo sh /home/grainrain/astrbot-backups/media-20261026T213005Z/rollback.sh
-```
+- 官网资讯升级回滚，保留配置和记忆。
+- 自定义插件停用，移动插件代码和配置，保留记忆数据库。
+- 多模态配置回滚，恢复整份历史 `cmd_config.json`，可能覆盖后续主配置改动。
 
 以上脚本按一次性恢复设计，已执行过时应先检查目录状态，不要反复运行。不要为回退配置直接覆盖整套聊天数据库。最初全量备份含登录态和密钥，始终留在服务器受限目录。
 

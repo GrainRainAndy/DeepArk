@@ -20,9 +20,9 @@
 回退：使用本轮备份目录中的rollback.sh，还原插件和两份配置；不覆盖当前聊天数据库。若后来又改过全局配置，应先保存新配置再回退。WebUI关闭companion的batching_enabled可恢复后续消息原生处理；已开始处理的批次仍会完成。
 
 
-部署：2026-10-27 companion v0.4.0。备份 `/home/grainrain/astrbot-backups/batching-20261027T085621Z`，含rollback.sh。44个本地测试、10个聚合SDK测试和27个既有SDK测试全部通过；独立审查发现的停用竞态已补测试修复。
+部署：2026-10-27 companion v0.4.0。备份 `<对应的 batching 备份目录>`，含rollback.sh。44个本地测试、10个聚合SDK测试和27个既有SDK测试全部通过；独立审查发现的停用竞态已补测试修复。
 
-部署时发现旧白名单以default为平台名，而实际平台id是deepark，导致此前记忆/主动私聊配置与实际会话不匹配。同一QQ身份的四份配置已修正，未新增授权身份。修正前备份 `/home/grainrain/astrbot-backups/session-prefix-20261027T085752Z`；verify_batching_live.py使用实际配置构造SDK事件，断言四处UMO匹配及会话官方模型选择。回退旧全局配置时需保留这项前缀修正。
+部署时发现旧白名单以default为平台名，而实际平台id是deepark，导致此前记忆/主动私聊配置与实际会话不匹配。同一QQ身份的四份配置已修正，未新增授权身份。修正前备份 `<对应的 session-prefix 备份目录>`；verify_batching_live.py使用实际配置构造SDK事件，断言四处UMO匹配及会话官方模型选择。回退旧全局配置时需保留这项前缀修正。
 
 ## 17:05 回复频率微调与草稿防护
 

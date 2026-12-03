@@ -1,52 +1,47 @@
 # 当前运行与运维
 
-最近一次发布核对于 2026-12-02，运行目录与 AstrBot 挂载于 2026-11-29 核对。历史配置和回滚记录以各项标注日期为准。开发流程见 [CONTRIBUTING.md](../CONTRIBUTING.md)，历史操作见 [历史运维](history/HISTORICAL_OPERATIONS.md)。
-
 ## 当前生产
 
-- 使用各自已配置的 SSH 入口。本次通过 `ssh zcDeepArk` 核对。
-- 运行中的 `astrbot` 使用 `/srv/deepark/astrbot.yml`，宿主机 `/srv/deepark/data` 挂载到容器内 `/AstrBot/data`。
-- 自研插件 `/srv/deepark/data/plugins/astrbot_plugin_deepark_companion` 为 v0.6.0。2026-12-02 随话题插件更新并校验了本次变更的 `main.py`。
-- 话题上下文插件 v0.1.0 于 2026-11-30 随 `554f84c` 发布，现已安装使用。插件目录为 `/srv/deepark/data/plugins/astrbot_plugin_deepark_topic_context`，使用独立配置 `/srv/deepark/data/config/astrbot_plugin_deepark_topic_context_config.json`。启用范围和分类模型由各会话有效配置决定。2026-12-02 随 `1371a08` 发布图片识别代码，生产 `image_provider_id` 保持空值。
-- 配置文件位于 `/srv/deepark/data/config/astrbot_plugin_deepark_companion_config.json`。2026-10-28 核对到 `enabled=true`、`proactive_enabled=true`、`dry_run=false`、`auto_memory=false`。2026-10-28 起群授权直接读取各会话有效 AstrBot 配置的 `platform_settings.id_whitelist`，取消独立 `allow_groups`；当时两个群（含测试群）获得授权。每次检查重新读取，增删白名单随有效配置立即生效。关闭白名单总开关不会使 companion 向所有群开放；仍要求显式群条目，空列表拒绝全部群。私聊及其他平台 UMO 不授权当前群。
-- 群参与的规则见 [GROUP_PARTICIPATION.md](features/GROUP_PARTICIPATION.md)。不要继续使用旧记录的“群未授权、主动关闭”描述。
-- LivingMemory 是普通长期记忆入口；companion 保留公开资料层及节奏管理。资料撤回与 LivingMemory 软归档不等于删除所有原始历史/备份。
-- 生产备份保存在服务器上的受限目录。历史备份位置见回滚记录。
+截至 2026-12-04 只读核对，AstrBot 与 SnowLuma 运行中。SnowLuma 通过 OneBot 反向 WebSocket 接入 AstrBot，并只读挂载 AstrBot 的共享数据用于媒体。旧 NapCat 容器停用。
 
-## 2026-12-02 话题图片功能发布
+- 生产代码来自 `1371a08`，AstrBot 4.29.3，companion v0.6.0，话题插件 v0.1.0。线上插件文件已与包含该版本的仓库 `main`（`5222bb1`）比对。
+- companion 群参与和话题插件均启用。companion 每次检查会话有效配置的 `platform_settings.id_whitelist` 和插件开关。即使 AstrBot 白名单总开关关闭，也需要显式群条目。空列表拒绝所有群。话题文字分类已配置，图片话题识别的 `image_provider_id` 为空。
+- LivingMemory 管理普通长期记忆。companion 管理本人授权的公开资料及群聊参与节奏。分别见 [群聊参与](features/GROUP_PARTICIPATION.md)、[话题上下文](features/TOPIC_CONTEXT.md)和[分层记忆](features/LAYERED_MEMORY.md)。
 
-发布提交为 `1371a08db45a16878dd09c749cf0c0536d938871`，源自 PR #5。AstrBot 版本为 4.29.3。发布前对合并提交执行了 100 项离线单测、130 项 SDK 集成测试和合成回放。发布时验证了五个更新文件的 SHA-256，重启后两个插件成功加载，WebUI 返回 HTTP 200，OneBot 恢复了活动连接。
+具体环境和历史证据见受限运维记录及[发布流水](history/RELEASES.md)。部署了新版本后，发布人更新本节的核对日期、版本和影响实际行为的开关。
 
-启动时话题插件配置新增空的 `image_provider_id`，其余话题配置及 companion 配置保持原值。发布过程未发送测试 QQ 消息。受限备份包含本次变更的插件文件及两份插件配置，发布人留存备份校验值及回滚指令。回滚时恢复这些文件后重启 AstrBot，保留数据库。
+## 连接与配置
+
+SSH 目标、生产根目录、操作账号、端口及备份位置以团队受限运维记录为准。各自通过本机配置设置 `PRODUCTION_SSH_HOST`，其值可为个人 SSH 别名。已有 `AGENTS.local.md` 可用于保存个人别名和记录入口。
+
+- 插件部署目录为 AstrBot 数据目录下的 `plugins/astrbot_plugin_deepark_companion` 和 `plugins/astrbot_plugin_deepark_topic_context`。
+- 插件配置在 AstrBot 数据目录的 `config/` 下，生产服务配置由发布人按受限记录定位。
+- 人工评估脚本的环境变量按次传入，见[脚本清单](SCRIPT_INVENTORY.md)。依赖环境变量的工具读取进程环境。若将来统一维护工具环境文件，由操作人显式加载并导出变量。
 
 ## 只读核对
 
+先设置 `PRODUCTION_SSH_HOST`。以下示例使用需要 `sudo` 的 Docker 环境，实际权限以受限记录为准。
+
 ```sh
-ssh zcDeepArk 'docker ps --format "{{.Names}}\t{{.Image}}\t{{.Status}}"'
-ssh zcDeepArk 'docker inspect astrbot --format "{{.Image}}"'
+ssh "${PRODUCTION_SSH_HOST:?设置生产 SSH 目标}" 'sudo -n docker ps --format "{{.Names}}\t{{.Image}}\t{{.Status}}"'
+ssh "${PRODUCTION_SSH_HOST:?设置生产 SSH 目标}" 'sudo -n docker inspect astrbot --format "{{.Image}}"'
 ```
 
-不要把完整 Docker inspect、生产配置或未脱敏日志粘贴进 PR，它们可能含凭据或真实会话内容。
+检查结果对外记录必要字段、校验值和脱敏计数。原始配置、完整 Docker inspect 和聊天日志留在受限环境。
 
-## 发布约定（当前人工执行）
+## 发布
 
-统一部署器、发布锁和 CI 尚未建立。旧的一次性部署脚本已从工作树移除，清理依据见 [脚本清单](SCRIPT_INVENTORY.md)。生产插件目录不变；仓库源目录为 `plugins/deepark_companion/`，部署时取其内容。后续工具计划见 [重构计划](plans/2026-10-28-repository-layout.md)。
+当前由发布人按[开发流程](../CONTRIBUTING.md)人工协调。
 
-1. 指定一位发布人，确认无人正在变更生产；约定维护窗口。
-2. 确认待发 commit 已合并至 `main`，记录测试证据及与线上版本的差异。
-3. 写清受影响文件/配置、是否迁移数据库及恢复办法。备份到服务器受限目录；需要一致性快照时安排停写或使用 SQLite backup，不在写入中随意复制数据库。
-4. 仅执行审核过的变更；通常只需重启 AstrBot，不因插件更新重启 NapCat。
-5. 检查容器状态、插件加载、OneBot 连接和必要配置。不默认向真实群发送验收消息。
-6. 记录发布结果及实际部署文件校验值。失败按本次恢复计划回滚并记录。
-
-发布记录至少包括：时间、操作人、commit、插件版本、镜像 ID/digest、测试结果、配置差异、备份路径、健康检查、回滚入口。
+1. 确认维护窗口和唯一操作人，核对目标提交已合并到 `main`。
+2. 对照线上文件、插件配置及会话权限，记录变更范围、测试命令和实际结果。
+3. 将受影响文件备份到服务器受限目录，核对回滚入口。需要一致性数据库快照时，安排停写或使用 SQLite backup。
+4. 执行本轮授权的操作。插件发布通常只需重启 AstrBot，协议端重启按本次发布范围决定。
+5. 验证容器、插件加载、OneBot 和必要的会话配置。真实 QQ 验收按[测试说明](TESTING.md)另行约定。
+6. 核对实际部署的文件哈希，更新当前生产，并把结果追加到[发布流水](history/RELEASES.md)。具体备份路径随发布记录编号存入受限运维记录。
 
 ## 回滚
 
-2026-10-28 白名单同步部署：基于 `07f51335f077cfc2415a6317f034e5168873915f` 的工作区修改，`python3 -m unittest discover -s tests -v` 共 63 项通过，`git diff --check` 通过。线上代码读取正式配置与只读会话状态验证：两个白名单群允许、未列出的群拒绝；未发送测试消息。备份：`/home/grainrain/astrbot-backups/companion-whitelist-20261028-034116/`，含 main.py、schema 和插件配置；回滚只恢复这些文件并重启，不恢复数据库。部署 main.py SHA256：`df46193883c5a3ed790a5d6ac0b1fe8dba937fe23b7aa985f5bbbce0e6f32ea5`。公开资料授权仍由 `public_profile_sessions` 单独控制。
+先核对当前线上版本、恢复目标、后续配置变化与备份校验值。代码及配置按本次恢复计划回退，期间产生的聊天、记忆和额度状态按原数据目录保留。数据库整库恢复单独评估数据丢失范围和迁移方案。历史脚本使用前先检查其路径、假设和副作用。
 
-先核对“当前版本”和“要恢复的版本”，不能只选择名字最新的历史脚本。旧脚本可能恢复不同阶段配置，也可能不能删除新版本新增文件。
-
-优先回退代码及受影响配置，保留期间新增的聊天、记忆和额度状态；若数据库格式不向后兼容，必须先准备迁移或专门的数据恢复方案。整库恢复会丢失备份之后的数据，不能作为普通代码回滚的默认步骤。
-
-当前 v0.6.0 部署历史记录指向 `/home/grainrain/astrbot-backups/participation-20261027T095238Z`。此为追溯信息，本轮未执行其 rollback.sh，也未演练恢复。
+早期部署的历史信息见[历史运维](history/HISTORICAL_OPERATIONS.md)。后续部署工具的规划见[目录整理与重构计划](plans/2026-10-28-repository-layout.md)。

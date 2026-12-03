@@ -1,10 +1,11 @@
 """Inspect only public model metadata for advertised voice generation support."""
+import os
 import json
 from pathlib import Path
 import urllib.request
 import urllib.parse
 
-config=json.loads(Path('/home/grainrain/astrbot/data/cmd_config.json').read_text(encoding='utf-8-sig'))
+config=json.loads((Path(os.environ["ASTRBOT_DATA_DIR"]) / "cmd_config.json").read_text(encoding='utf-8-sig'))
 pid=config['agent_runner']['config']['model']['provider_id']
 p=next(p for p in config['provider'] if p['id']==pid)
 s=next(s for s in config['provider_sources'] if s['id']==p['provider_source_id'])

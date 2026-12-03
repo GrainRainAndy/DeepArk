@@ -1,4 +1,5 @@
 """Run bounded synthetic-only API comparisons on the server; never print keys."""
+import os
 import concurrent.futures
 import json
 import pathlib
@@ -7,7 +8,7 @@ import sys
 import urllib.request
 import urllib.parse
 
-root = pathlib.Path('/home/grainrain/astrbot/data')
+root = pathlib.Path(os.environ["ASTRBOT_DATA_DIR"])
 config = json.loads((root / 'cmd_config.json').read_text(encoding='utf-8-sig'))
 provider_id = config['agent_runner']['config']['model']['provider_id']
 provider = next(p for p in config['provider'] if p['id'] == provider_id)

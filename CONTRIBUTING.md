@@ -4,7 +4,7 @@
 
 主要在各自电脑开发，需要时 SSH 到同一服务器测试与部署。开发者自由选择本地及远端路径；仅要求各任务独立 checkout/worktree，不共同编辑一个工作目录，也不直接在生产插件目录开发。
 
-仓库：`git@github.com:GrainRainAndy/DeepArk.git`。已有服务器连接别名为 `ssh aliyun-ecs`；别名由各人自行配置，不要求复制他人的 SSH 私钥或本机设置。生产路径见 `docs/OPERATIONS.md`，与开发目录无关。
+仓库地址为 `git@github.com:GrainRainAndy/DeepArk.git`。各人自行配置 SSH 别名，通过受限运维记录取得生产连接及路径。通用流程见 [运维说明](docs/OPERATIONS.md)。
 
 ## 一个任务的标准流程
 
@@ -39,4 +39,4 @@ git diff --cached
 
 ## 发布交接
 
-发布人记录目标 commit、测试证据、配置变化、备份位置和恢复步骤，按 `docs/OPERATIONS.md` 执行。生产紧急修复也要及时形成提交与 PR，核对线上文件后更新发布记录，避免线上与仓库长期分叉。
+发布人按 `docs/OPERATIONS.md` 执行，记录目标 commit、测试证据、配置变化和恢复步骤。将已完成的发布追加到 [发布流水](docs/history/RELEASES.md)。具体备份位置和环境参数放入受限运维记录。生产紧急修复也要及时形成提交与 PR，核对线上文件后更新发布记录，避免线上与仓库长期分叉。

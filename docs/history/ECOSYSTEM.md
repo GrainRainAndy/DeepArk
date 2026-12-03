@@ -1,14 +1,14 @@
-> 历史资料：保留当时路径、命令和状态；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
+> 历史资料：保留当时的状态与操作记录，环境细节已脱敏；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
 
 > 历史阶段记录：其中状态、测试数字及授权只描述当时工作，不是当前操作授权。当前入口见 [OPERATIONS.md](../OPERATIONS.md) 和 [基线记录](BASELINE.md)。
 
 # deepark 社区插件整合（2026-10-27）
 
-已部署到 aliyun-ecs，AstrBot 4.29.3。原完整数据备份：
-`/home/grainrain/astrbot-backups/ecosystem-20261027T075347Z/astrbot-data.tar.gz`
+已部署到生产服务器，AstrBot 4.29.3。原完整数据备份：
+`<对应的 ecosystem 备份目录>/astrbot-data.tar.gz`
 SHA256 `8a40d2ed955f12f4e8ba2884f1448866cd1a07e362f8e4866cb6ca8b388b2b97`。
 配置/人设/companion代码二次备份：
-`/home/grainrain/astrbot-backups/ecosystem-config-20261027T080304Z`。
+`<对应的 ecosystem-config 备份目录>`。
 
 ## 实际配置
 

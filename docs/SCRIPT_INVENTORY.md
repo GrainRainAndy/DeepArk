@@ -7,8 +7,8 @@
 | 目录/文件 | 环境与作用 | 限制 |
 |---|---|---|
 | `scripts/diagnostics/verify_batching_live.py` | AstrBot 容器；读取正式配置，检查短消息聚合资格 | 依赖已安装插件和特定模型配置 |
-| `scripts/diagnostics/verify_public_profile_live.py` | AstrBot 容器；正式配置 + 临时公开资料库 | 合成事实、模拟发送，不写生产记忆 |
-| `scripts/maintenance/rollback_persona.py` | 服务器；接受人格备份目录参数 | 修改数据库中的人设并重启，执行前审阅备份 |
+| `scripts/diagnostics/verify_public_profile_live.py` | AstrBot 容器；传入已授权会话、机器人 ID 和预期模型 | 使用合成事实及临时公开资料库 |
+| `scripts/maintenance/rollback_persona.py` | 服务器；传入数据目录、备份根目录与本次人设备份目录 | 修改数据库中的人设并重启，执行前审阅备份 |
 | `scripts/evaluation/backend_compare.py` | 服务器；支持 provider ID 参数，默认读取主模型 | 真实 API，单轮有界性能采样 |
 | `scripts/evaluation/vision_probe.py` | AstrBot 容器；合成图片、deepark-vision | 真实 API |
 | `scripts/evaluation/sdk_media.py` | AstrBot 容器；通过真实 SDK 验证视觉/ASR | 真实 API，需 `/tmp/deepark-synthetic.wav` |
@@ -22,7 +22,11 @@
 | `scripts/evaluation/probe_embedding.py` | 服务器；SiliconFlow 合成 embedding 请求 | 读取服务器本地密钥文件 |
 | `scripts/evaluation/verify_memory.py` | AstrBot 容器；embedding + 临时 FAISS 隔离验证 | 真实 API，依赖 LivingMemory 与云 embedding 配置 |
 
-服务器工具中的 `/home/grainrain/astrbot`、容器工具中的 `/AstrBot` 是运行环境路径，本轮没有改成开发机路径。部分脚本仍在导入时运行，因此只做 AST 解析，不能用批量 import 检查。参数化与 main() 改造列入 [后续计划](plans/2026-10-28-repository-layout.md)。
+在服务器运行读取正式配置的评估工具前，将 `ASTRBOT_DATA_DIR` 设为包含 `cmd_config.json` 的 AstrBot 数据目录。`probe_embedding.py` 通过 `SILICONFLOW_API_KEY_FILE` 读取有权限访问的本地密钥文件。容器脚本使用容器内的 `/AstrBot/data`。部分脚本会在导入时运行，批量静态检查可使用 AST 解析。
+
+公开资料诊断需要 `--private-scope`、`--group-scope`、`--bot-id` 和 `--expected-provider`。两个会话分别使用 `PLATFORM:FriendMessage:QQ` 和 `PLATFORM:GroupMessage:GROUP` 格式，平台实例必须一致，并且这两个会话使用主 `cmd_config.json`。会话标识由操作人从受限运维记录填入；`--expected-provider` 对应群会话显式设置的模型覆盖项。
+
+人设回滚用法为 `rollback_persona.py --data-dir DATA_DIR --backup-root BACKUP_ROOT PERSONA_BACKUP_DIRECTORY`。数据目录必须与运行中的 `astrbot` 容器挂载到 `/AstrBot/data` 的源目录一致。人设备份目录必须位于备份根目录下一层，并且目录名以 `persona-` 开头。
 
 运行人格评估时需保留整个仓库目录关系，不再依赖 `/tmp/deepark-persona.txt`。新路径下的在线工具尚未做真实调用验证。
 
