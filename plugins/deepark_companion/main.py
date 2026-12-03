@@ -1,20 +1,34 @@
 import asyncio
+import hashlib
 import json
 from pathlib import Path
 import re
 import time
+from time import monotonic
+from weakref import WeakValueDictionary
 
 from astrbot.api import logger, sp
 from astrbot.api.event import filter, AstrMessageEvent, MessageChain
 from astrbot.api.star import Context, Star
 from astrbot.api.provider import ProviderRequest, LLMResponse
-from astrbot.core.message.components import Reply, At, Plain
+from astrbot.core.message.components import At, BaseMessageComponent, ComponentType, Face, Plain, Reply
 
 from .core import Store, safe_text
+from .plus_one import PlusOneTracker
 from . import news, trends, social
 from .batch_bridge import BatchBridge
 from .reply_guard import has_draft_leak
 from . import public_profile, relevance
+
+
+class _OneBotWhitespace(BaseMessageComponent):
+    """Preserve meaningful spacing that the QQ adapter drops from blank Plain segments."""
+
+    type: ComponentType = ComponentType.Plain
+    text: str
+
+    def toDict(self):
+        return {"type": "text", "data": {"text": self.text}}
 
 
 class DeeparkCompanion(Star):
@@ -25,6 +39,8 @@ class DeeparkCompanion(Star):
         self.public_profiles = public_profile.PublicProfiles(Path('data/plugin_data/deepark_companion/public_profiles.db'))
         self.tasks = set()
         self.busy = set()
+        self.plus_one = PlusOneTracker()
+        self.plus_one_locks = WeakValueDictionary()
         self.extraction_at = {}
         self.semaphore = asyncio.Semaphore(2)
         self.started = time.time()
@@ -68,7 +84,7 @@ class DeeparkCompanion(Star):
         if not items:return ''
         return '\n以下为24小时内抓取的明日方舟官网标题索引，包含发布日期及原文链接；未读取全文，禁止据此编造活动细节、角色强度或抽卡建议。引用时附日期和链接；不能将它当作网络热梗出处：\n'+json.dumps(items,ensure_ascii=False)
 
-    async def allowed(self, scope, group):
+    def group_config_allows(self, scope, group):
         if not self.config.get('enabled', True):
             return False
         cfg = self.context.get_config(scope)
@@ -79,14 +95,20 @@ class DeeparkCompanion(Star):
         whitelist = {str(x).strip() for x in access.get('id_whitelist', [])}
         # Always require explicit group membership, even when AstrBot's global
         # whitelist gate is off. Read on every check so removals revoke access.
-        if not str(group) or ':GroupMessage:' not in scope or not ({scope,str(group)} & whitelist):
+        if not group or ':GroupMessage:' not in scope:
+            return False
+        group_scope = f"{scope.rsplit(':', 1)[0]}:{group}"
+        return bool({scope, str(group), group_scope} & whitelist) and cfg.get('provider_settings', {}).get('enable', True)
+
+    async def allowed(self, scope, group):
+        if not self.group_config_allows(scope, group):
             return False
         session = await sp.get_async(scope='umo', scope_id=scope, key='session_service_config', default={}) or {}
         if session.get('session_enabled') is False or session.get('llm_enabled') is False:
             return False
         plugins=await sp.get_async(scope='umo',scope_id=scope,key='session_plugin_config',default={}) or {}
         if 'deepark_companion' in plugins.get(scope,{}).get('disabled_plugins',[]):return False
-        return cfg.get('provider_settings', {}).get('enable', True)
+        return self.group_config_allows(scope, group)
 
     async def persona(self, scope):
         cfg = self.context.get_config(scope)
@@ -175,6 +197,114 @@ class DeeparkCompanion(Star):
         owner=await self.public_profile_identity(event)
         return owner==token[0] and self.public_profiles.snapshot(owner)[0]==token[1]
 
+    @staticmethod
+    def plus_one_parts(message):
+        """Read the OneBot text before AstrBot strips leading and trailing whitespace."""
+        raw = getattr(message, "raw_message", None)
+        if not isinstance(raw, dict):
+            return message.message
+        segments = raw.get("message")
+        if not isinstance(segments, list):
+            return []
+        parts = []
+        for segment in segments:
+            try:
+                kind, data = segment["type"], segment["data"]
+                if kind == "text" and isinstance(data["text"], str):
+                    previous = parts.pop().text if parts and isinstance(parts[-1], Plain) else ""
+                    parts.append(Plain(previous + data["text"], convert=False))
+                elif kind == "face":
+                    parts.append(Face(id=data["id"]))
+                else:
+                    return []
+            except (KeyError, TypeError, ValueError):
+                return []
+        return parts
+
+    @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=250)
+    async def observe_plus_one(self, event: AstrMessageEvent):
+        group = event.get_group_id()
+        if event.get_platform_name() != "aiocqhttp" or not group:
+            return
+        if str(event.get_sender_id()) == str(event.get_self_id()):
+            return
+        scope = event.unified_msg_origin
+        group_scope = f"{event.get_platform_id()}:GroupMessage:{group}"
+        lock = self.plus_one_locks.get(group_scope)
+        if lock is None:
+            lock = asyncio.Lock()
+            self.plus_one_locks[group_scope] = lock
+        # Keep authorization and observation in listener entry order per group.
+        async with lock:
+            if not self.config.get("qq_plus_one_enabled"):
+                self.plus_one.interrupt(group_scope)
+                return
+            if not await self.allowed(scope, group):
+                self.plus_one.interrupt(group_scope)
+                return
+            message_id = getattr(event.message_obj, "message_id", None)
+            if message_id is None or message_id == "":
+                self.plus_one.interrupt(group_scope)
+                return
+            parts = self.plus_one_parts(event.message_obj)
+            text = "".join(part.text for part in parts if isinstance(part, Plain))
+            signature = None
+            if (
+                parts
+                and all(isinstance(part, (Plain, Face)) for part in parts)
+                and (text.strip() or any(isinstance(part, Face) for part in parts))
+                and not event.is_at_or_wake_command
+                and not BatchBridge.command(event)
+                and not text.lstrip().startswith("/")
+                and "[cq:" not in text.lower()
+                and len(text) <= 600
+                and (not text.strip() or safe_text(text, 600))
+            ):
+                payload = json.dumps([part.toDict() for part in parts], ensure_ascii=False)
+                signature = hashlib.sha256(payload.encode()).hexdigest()
+            run = self.plus_one.observe(group_scope, str(message_id), signature, monotonic())
+        if (
+            run is None
+            or self.config.get("dry_run", True)
+            or not self.store.plus_one_allowed(group_scope, time.time(), session_scope=scope)
+        ):
+            return
+        if text.strip() and not await self.output_allowed(scope, text):
+            return
+        if not await self.allowed(scope, group):
+            return
+        async with lock:
+            now = monotonic()
+            wall_now = time.time()
+            if (
+                not self.config.get("qq_plus_one_enabled")
+                or self.config.get("dry_run", True)
+                or not self.group_config_allows(scope, group)
+                or not self.plus_one.ready(group_scope, run, now)
+                or not self.store.plus_one_allowed(group_scope, wall_now, session_scope=scope)
+            ):
+                return
+            self.plus_one.record_attempt(group_scope, now)
+        # Prevent an additional model reply to the event that won the reservation.
+        event.set_extra("deepark_plus_one_attempted", True)
+        event.should_call_llm(True)
+        chain = MessageChain(
+            chain=[
+                _OneBotWhitespace(text=part.text)
+                if isinstance(part, Plain) and not part.text.strip()
+                else part
+                for part in parts
+            ],
+            use_t2i_=False,
+            use_markdown_=False,
+        )
+        try:
+            await event.send(chain)
+            self.store.bot_spoke(scope, time.time())
+        except Exception as exc:
+            # Delivery may already have happened. Keep the reservation for this run.
+            logger.warning("deepark +1 send failed: %s", type(exc).__name__)
+
     @filter.event_message_type(filter.EventMessageType.GROUP_MESSAGE, priority=100)
     async def observe(self, event: AstrMessageEvent):
         scope, user = event.unified_msg_origin, str(event.get_sender_id())
@@ -187,10 +317,16 @@ class DeeparkCompanion(Star):
         get_extra = getattr(event, 'get_extra', lambda _, default=None: default)
         if original.startswith('/deepark '):
             event.should_call_llm(True)
+            command = original[len('/deepark'):].strip()
             reply = self.command(
-                scope, user, original[len('/deepark'):].strip(), event.is_admin(),
+                scope, user, command, event.is_admin(),
                 on_forget=get_extra('deepark_topic_confirm_forget'),
             )
+            if (command in ('安静', '活跃') and event.is_admin()
+                    and self.config.get('qq_plus_one_enabled') and event.get_platform_name() == 'aiocqhttp'):
+                group_scope = f"{event.get_platform_id()}:GroupMessage:{event.get_group_id()}"
+                if group_scope != scope:
+                    self.store.mute(group_scope, command == '安静')
             yield event.plain_result(reply)
             event.stop_event()
             return
@@ -210,8 +346,8 @@ class DeeparkCompanion(Star):
         if not mid or not self.store.observe(scope,user,str(mid),history_text,received_at):
             return
         event.set_extra('deepark_generation', self.store.generation(scope,user))
-        if event.is_at_or_wake_command:
-            return  # native flow handles addressed messages and media
+        if event.is_at_or_wake_command or get_extra('deepark_plus_one_attempted', False):
+            return  # handled by native flow or the +1 listener
         await self.maybe_participate(event)
 
     async def topic_snapshot(self, event):
@@ -612,6 +748,7 @@ class DeeparkCompanion(Star):
     async def scheduler(self):
         while True:
             await asyncio.sleep(300)
+            self.plus_one.expire(monotonic())
             if not self.config.get('proactive_enabled') or time.time()-self.started<1800:continue
             for scope in self.store.scopes():
                 if scope in self.busy:continue

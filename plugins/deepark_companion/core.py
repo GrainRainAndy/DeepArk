@@ -133,7 +133,11 @@ class Store:
 
     def bot_spoke(self, scope, now):
         with self.db:
-            self.db.execute('UPDATE sessions SET last_bot=? WHERE scope=?',(now,scope))
+            self.db.execute(
+                "INSERT INTO sessions(scope,last_bot) VALUES (?,?) "
+                "ON CONFLICT(scope) DO UPDATE SET last_bot=MAX(last_bot,excluded.last_bot)",
+                (scope, now),
+            )
 
     def record_bot(self, scope, text, now, continuation=False):
         text=safe_text(text,600)
@@ -169,6 +173,15 @@ class Store:
             if count>=self.setting('participation_probe_hourly_limit',300,0,300):return False
             self.db.execute('INSERT OR REPLACE INTO followup_probes VALUES (?,?,?,?)',(scope,started,count+1,now))
         return True
+
+    def plus_one_allowed(self, scope, now, *, session_scope=None):
+        local = datetime.datetime.fromtimestamp(now, ZoneInfo("Asia/Shanghai"))
+        if not self.in_hours(local.hour):
+            return False
+        muted = self.db.execute(
+            "SELECT 1 FROM sessions WHERE scope IN (?, ?) AND muted=1", (scope, session_scope),
+        ).fetchone()
+        return muted is None
 
     def reserve_reply(self,scope,now):
         """Rolling-hour reservation per logical AI reply; failed sends stay counted."""

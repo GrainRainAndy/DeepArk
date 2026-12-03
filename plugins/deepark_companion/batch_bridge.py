@@ -33,7 +33,8 @@ class BatchBridge:
         prefs=await sp.get_async(scope='umo',scope_id=event.unified_msg_origin,key='session_plugin_config',default={}) or {}
         return 'deepark_companion' not in prefs.get(event.unified_msg_origin,{}).get('disabled_plugins',[])
 
-    def command(self,event):
+    @staticmethod
+    def command(event):
         # Respect already-matched native command/regex handlers, including unprefixed commands.
         matched=any(isinstance(f,(CommandFilter,CommandGroupFilter,RegexFilter)) for h in (event.get_extra('activated_handlers') or []) for f in h.event_filters)
         return matched or event.get_message_str().lstrip().startswith('/')

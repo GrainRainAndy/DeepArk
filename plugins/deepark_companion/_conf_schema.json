@@ -9,6 +9,11 @@
     "description": "允许低频插话和自主开题",
     "default": false
   },
+  "qq_plus_one_enabled": {
+    "type": "bool",
+    "description": "在已授权 QQ 群里原样跟发连续重复的纯文本或内置表情，同一段每180秒最多一次",
+    "default": false
+  },
   "dry_run": {
     "type": "bool",
     "description": "只计算主动发言，不发送；部署验证阶段使用",
