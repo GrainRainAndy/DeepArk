@@ -249,7 +249,7 @@ class DeeparkCompanion(Star):
             ):
                 payload = json.dumps([part.toDict() for part in parts], ensure_ascii=False)
                 signature = hashlib.sha256(payload.encode()).hexdigest()
-            run_id = self.store.observe_plus_one(group_scope, str(message_id), signature)
+            run_id = self.store.observe_plus_one(group_scope, str(message_id), signature, time.time())
         if (
             run_id is None
             or self.config.get("dry_run", True)

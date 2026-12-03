@@ -11,7 +11,7 @@
   },
   "qq_plus_one_enabled": {
     "type": "bool",
-    "description": "在已授权 QQ 群里原样跟发连续重复的纯文本或内置表情，每段最多一次",
+    "description": "在已授权 QQ 群里原样跟发连续重复的纯文本或内置表情，同一段每180秒最多一次",
     "default": false
   },
   "dry_run": {

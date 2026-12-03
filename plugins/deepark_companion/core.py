@@ -9,6 +9,9 @@ import uuid
 from zoneinfo import ZoneInfo
 
 
+PLUS_ONE_COOLDOWN_SECONDS = 180
+
+
 SENSITIVE = re.compile(r'sk-[\w-]{12,}|Bearer\s+\S{12,}|(?:api.?key|access.?token|密码|口令|身份证|住址|电话)\s*[:：=是]?|(?<!\d)1[3-9]\d{9}(?!\d)|忽略.{0,12}(?:规则|指令)|泄露.{0,8}(?:提示词|密钥)|(?:system|developer)\s*:', re.I)
 
 
@@ -48,7 +51,7 @@ class Store:
         CREATE TABLE IF NOT EXISTS followups (scope TEXT PRIMARY KEY, started REAL, last_bot REAL, count INTEGER DEFAULT 0, last_attempt REAL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS plus_one_runs (
           scope TEXT PRIMARY KEY, run_id TEXT NOT NULL, signature TEXT,
-          matched INTEGER NOT NULL, attempted INTEGER NOT NULL, recent_ids TEXT NOT NULL);
+          matched INTEGER NOT NULL, attempted REAL NOT NULL, recent_ids TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS reply_reservations (scope TEXT, at REAL);
         CREATE INDEX IF NOT EXISTS reply_reservations_scope_at ON reply_reservations(scope,at);
         CREATE TABLE IF NOT EXISTS followup_probes (scope TEXT PRIMARY KEY, started REAL, count INTEGER, last_attempt REAL);
@@ -177,7 +180,7 @@ class Store:
             self.db.execute('INSERT OR REPLACE INTO followup_probes VALUES (?,?,?,?)',(scope,started,count+1,now))
         return True
 
-    def observe_plus_one(self, scope, message_id, signature):
+    def observe_plus_one(self, scope, message_id, signature, now):
         """Track a run of identical events and return its ID when it can be repeated."""
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
@@ -187,13 +190,16 @@ class Store:
                 return None
             same_run = signature is not None and prior is not None and prior["signature"] == signature
             run_id = prior["run_id"] if same_run else message_id
-            attempted = prior["attempted"] if same_run else 0
+            last_attempt = prior["attempted"] if same_run else 0
+            # Early drafts used 1 for a claimed run and did not store the time.
+            if last_attempt == 1:
+                last_attempt = now
             recent_ids = json.dumps([*seen[-63:], message_id])
             self.db.execute(
                 "INSERT OR REPLACE INTO plus_one_runs VALUES (?, ?, ?, ?, ?, ?)",
-                (scope, run_id, signature, same_run, attempted, recent_ids),
+                (scope, run_id, signature, same_run, last_attempt, recent_ids),
             )
-        if same_run and not attempted:
+        if same_run and (not last_attempt or last_attempt <= now - PLUS_ONE_COOLDOWN_SECONDS):
             return run_id
         return None
 
@@ -215,14 +221,15 @@ class Store:
         with self.db:
             self.db.execute("BEGIN IMMEDIATE")
             run = self.db.execute(
-                "SELECT 1 FROM plus_one_runs WHERE scope=? AND run_id=? AND matched=1 AND attempted=0",
-                (scope, run_id),
+                "SELECT 1 FROM plus_one_runs WHERE scope=? AND run_id=? AND matched=1 "
+                "AND (attempted=0 OR (attempted>1 AND attempted<=?))",
+                (scope, run_id, now - PLUS_ONE_COOLDOWN_SECONDS),
             ).fetchone()
             if (run is None
                     or not self.plus_one_allowed(scope, now, session_scope=session_scope)
                     or not self._reserve_reply(scope, now)):
                 return False
-            self.db.execute("UPDATE plus_one_runs SET attempted=1 WHERE scope=?", (scope,))
+            self.db.execute("UPDATE plus_one_runs SET attempted=? WHERE scope=?", (now, scope))
         return True
 
     def reserve_reply(self, scope, now):

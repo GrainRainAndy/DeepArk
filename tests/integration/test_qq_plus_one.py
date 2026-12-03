@@ -64,6 +64,19 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item async for item in self.bot.observe(second)], [])
         self.bot.maybe_participate.assert_not_awaited()
 
+    async def test_same_run_can_repeat_again_only_after_180_seconds(self):
+        now = 1_800_000_000.0
+        for message_id, elapsed, expected_count in (
+            ("m1", 0, 0),
+            ("m2", 1, 1),
+            ("m3", 180.99, 1),
+            ("m4", 181, 2),
+            ("m5", 182, 2),
+        ):
+            with patch("plugins.deepark_companion.main.time.time", return_value=now + elapsed):
+                await self.emit(message_id, [Plain("同一句")])
+            self.assertEqual(self.send_group_msg.await_count, expected_count, message_id)
+
     async def test_raw_text_whitespace_is_preserved_despite_adapter_normalization(self):
         def incoming(mid, raw_text):
             event = self.event(mid, [Plain("同一句")])
