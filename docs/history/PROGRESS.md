@@ -1,4 +1,4 @@
-> 历史资料：保留当时路径、命令和状态；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
+> 历史资料：保留当时的状态与操作记录，环境细节已脱敏；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
 
 > 历史阶段记录：其中状态、测试数字及授权只描述当时工作，不是当前操作授权。当前入口见 [OPERATIONS.md](../OPERATIONS.md) 和 [基线记录](BASELINE.md)。
 
@@ -8,7 +8,7 @@
 
 - 2026-10-27新增social.py独立决策器，模型判断followup/interject/idle/skip；代替固定舟关键词触发。接话默认120秒窗口/最多3次，独立于主动长冷却。
 - 34项本地、23项容器测试通过，含静音/禁用在生成期间的最终拦截。真实模型探针验证并修正人格混用及身份混淆，延迟限制与局限见SOCIAL_DECISION.md。
-- 部署备份 `/home/grainrain/astrbot-backups/social-20261027T070518Z`，插件v0.2.0；群功能仍未激活。生产SDK决策探针正在验收。
+- 部署备份 `<对应的 social 备份目录>`，插件v0.2.0；群功能仍未激活。生产SDK决策探针正在验收。
 
 ## 最后部署审计与等待群号
 
@@ -19,7 +19,7 @@
 ## 可配置预算上线
 
 - Store接受插件配置，每日开题/插话上限、起止小时、机器人安静期、主动尝试间隔、开题间隔可在WebUI调整；设次数0即关闭，输入有边界及异常回退。默认行为保持原值。
-- 28项本地、17项容器测试通过，部署备份 `/home/grainrain/astrbot-backups/companion-update-20261026T213810Z`，WebUI HTTP200。
+- 28项本地、17项容器测试通过，部署备份 `<对应的 companion-update 备份目录>`，WebUI HTTP200。
 - rollback_persona.py只更新deepark人格行并额外保存当前人格，保留聊天数据库；已语法检查并上传，未实际执行回退。activate_group.py也已上传但不执行，等待目标群号。
 - 框架重写插件配置会附UTF-8 BOM，检查工具必须用utf-8-sig；激活脚本已兼容。
 
@@ -29,14 +29,14 @@
 - persona.txt增加明确禁止虚构浏览经历、直接用假设开题、不反复问卷式追问。复测改为罗德岛团建假设话题并提到阿米娅，未编造阅读经历；成员区分仍正确。样本仅2条，不作为全面质量证明。
 - 4次调用用量1078+1045+1174+1128=4425 tokens，延迟分别2.08/1.92/1.84/8.08秒；未获得价格不能换算费用。
 - 当前实配审计：persona=deepark，streaming=false，插件groups=0/proactive=false/dry_run=true，原生概率与ICL仍true。激活脚本将关闭原生重复机制且显式保持非流式，脚本尚未执行。
-- 人格修订部署exit0；备份 `/home/grainrain/astrbot-backups/persona-20261026T213735Z`，prompt SHA256 `16cb2a8c11cd95215b9b5f2585e61996cc023b57160da0e0a1e83ceada3a7376`。仅AstrBot重启，不发送QQ内容。
+- 人格修订部署exit0；备份 `<对应的 persona 备份目录>`，prompt SHA256 `16cb2a8c11cd95215b9b5f2585e61996cc023b57160da0e0a1e83ceada3a7376`。仅AstrBot重启，不发送QQ内容。
 
 ## 最新上线与复查
 
-- 并发修复与trends已首次部署，备份 `/home/grainrain/astrbot-backups/companion-update-20261026T213512Z`；生产news=3、trends=6、WebUI HTTP200。
+- 并发修复与trends已首次部署，备份 `<对应的 companion-update 备份目录>`；生产news=3、trends=6、WebUI HTTP200。
 - 独立复查发现审核/权限await后还需再次检查revision，已修复并新增2项等待期间删除测试；本地25项、容器17项通过。
 - activate_group.py已准备但未执行：要求确认群号，备份双配置、追加白名单、关闭原生重复触发及历史注入，再激活自定义群功能。
-- 第二次修复升级exit0，备份 `/home/grainrain/astrbot-backups/companion-update-20261026T213607Z`。群号仍待确认，未发送群测试。
+- 第二次修复升级exit0，备份 `<对应的 companion-update 备份目录>`。群号仍待确认，未发送群测试。
 
 ## 独立审查及新梗线索（待同步生产）
 
@@ -53,7 +53,7 @@
 
 ## 生产资讯与原生多模态适配器验收
 
-- 容器9项适配测试通过后，upgrade_plugin.py 已部署资讯模块；插件代码备份 `/home/grainrain/astrbot-backups/companion-update-20261026T213218Z`，含代码回滚脚本。未修改空群白名单或主动发送开关。
+- 容器9项适配测试通过后，upgrade_plugin.py 已部署资讯模块；插件代码备份 `<对应的 companion-update 备份目录>`，含代码回滚脚本。未修改空群白名单或主动发送开关。
 - 生产 news.json 自动生成，含3条官方标题；WebUI HTTP200。证明定时刷新初始化成功，不等于群功能已激活。
 - container_media.py 在实际 AstrBot Python 环境读取现有配置，使用真实 ProviderOpenAIOfficial 与 ProviderOpenAIWhisperAPI，合成图片识别为“左半部分红色，右半部分蓝色。”，合成语音准确转写“你好，我是博士，今天想聊明日方舟。”；进程exit0，未通过QQ派发。
 - 适配器将 request_max_retries=0 自动改为最小1，脚本已明确改为1；不能声称零重试。尚未验证真实QQ媒体下载/转码全链路，因为不发送测试群消息。
@@ -70,12 +70,12 @@
 
 - 实际读取原生白名单发现唯一条目为 `default:FriendMessage:<已隐藏>`，并非群会话。此前不能从“白名单1条”推断已有授权群；已通过异步问题向用户索取目标群号/UMO。
 - deploy_plugin.py 已安装 astrbot_plugin_deepark_companion，群白名单为空、proactive_enabled=false、dry_run=true；未改原生概率回复或原生历史设置，等待具体群授权后统一切换。
-- 安装备份 `/home/grainrain/astrbot-backups/companion-20261026T213051Z`，含配置快照和仅移走插件/插件配置的 rollback.sh，保留所有聊天数据。
+- 安装备份 `<对应的 companion 备份目录>`，含配置快照和仅移走插件/插件配置的 rollback.sh，保留所有聊天数据。
 - 群号缺失只阻止群激活，不阻止继续资讯/多模态/离线调度测试。暂不能宣称群记忆和主动发言已生效。
 
 ## 多模态配置部署
 
-- deploy_media.py 已在服务器执行；备份目录 `/home/grainrain/astrbot-backups/media-20261026T213005Z`，含0600原配置和0700 rollback.sh。
+- deploy_media.py 已在服务器执行；备份目录 `<对应的 media 备份目录>`，含0600原配置和0700 rollback.sh。
 - 新增 deepark-vision（GLM-4.6V，复用原 provider source）作为原生图片描述模型；新增 deepark-asr（GLM-ASR-2512，原生 openai_whisper_api）并启用STT。凭据仅在服务器既有配置内复用。
 - TTS仍关闭；未冒称语音输出已支持。NapCat未重启，QQ登录数据不变。
 - AstrBot已重启且 running。实际模型适配器加载、端到端素材测试与插件部署仍需继续核验。
@@ -125,7 +125,7 @@
 
 ## 部署结果
 
-- 第一阶段已应用，独立备份 `/home/grainrain/astrbot-backups/persona-20261026T212037Z`。
+- 第一阶段已应用，独立备份 `<对应的 persona 备份目录>`。
 - 新人格 prompt SHA256 `236516399443983aadd2fd978093d586ed103b03e6547b64a54366642f7259cd`。
 - AstrBot 已重新启动，配置选择 deepark，数据库保留 default 并新增 deepark；未改写聊天历史。
 - 全目标尚未完成，继续记忆、主动交流与多模态实施。

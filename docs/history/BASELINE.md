@@ -1,4 +1,4 @@
-> 历史资料：保留当时路径、命令和状态；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
+> 历史资料：保留当时的状态与操作记录，环境细节已脱敏；当前操作请见 [运维说明](../OPERATIONS.md)，旧脚本去向见 [清理清单](../SCRIPT_INVENTORY.md)。
 
 # 仓库基线：2026-10-27
 
@@ -8,7 +8,7 @@
 
 ## 来源与核对
 
-源码来自原本地 `AliyunECS/deepark` 工作目录。2026-10-27 通过 SSH 对生产 `/home/grainrain/astrbot/data/plugins/astrbot_plugin_deepark_companion` 读取 SHA-256；全部 10 个 Python 文件、`_conf_schema.json`、`metadata.yaml` 与本地逐一一致。清单见 [baseline-plugin.sha256](baseline-plugin.sha256)。
+源码来自原本地 `AliyunECS/deepark` 工作目录。2026-10-27 通过 SSH 对生产 `<旧生产根目录>/data/plugins/astrbot_plugin_deepark_companion` 读取 SHA-256；全部 10 个 Python 文件、`_conf_schema.json`、`metadata.yaml` 与本地逐一一致。清单见 [baseline-plugin.sha256](baseline-plugin.sha256)。
 
 校验清单保留原始 `plugin/` 路径及校验值；当前目录已迁移，从仓库根目录提取历史版本到临时目录核对：
 

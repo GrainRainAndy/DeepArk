@@ -1,6 +1,6 @@
 # DeepArk
 
-基于 AstrBot + NapCat 的 QQ 机器人 deepark。本仓库管理自研插件、人设、测试及维护工具；生产密钥、QQ 登录态、聊天与记忆数据不入库。
+基于 AstrBot + SnowLuma 的 QQ 机器人 deepark。本仓库管理自研插件、人设、测试及维护工具；生产密钥、QQ 登录态、聊天与记忆数据不入库。
 
 ## 目录
 
@@ -19,7 +19,8 @@ tests/                    # 详见下方测试命令
   integration/            # AstrBot SDK 测试；临时数据、模拟发送/模型
 docs/
   features/               # 记忆、群参与、短消息聚合等说明
-  history/                # 旧部署记录、基线与性能报告
+  designs/                # 功能设计草案
+  history/                # 发布流水、基线与历史报告
   plans/                  # 后续重构计划
 ```
 
@@ -38,7 +39,7 @@ python3 -m unittest discover -s tests/unit -v
 ## 导航
 
 - [开发流程](CONTRIBUTING.md)、[协作约定](AGENTS.md)
-- [当前运维](docs/OPERATIONS.md)、[脚本分类和清理清单](docs/SCRIPT_INVENTORY.md)
+- [当前运维](docs/OPERATIONS.md)、[发布流水](docs/history/RELEASES.md)、[脚本分类和清理清单](docs/SCRIPT_INVENTORY.md)
 - [群聊参与](docs/features/GROUP_PARTICIPATION.md)、[分层记忆](docs/features/LAYERED_MEMORY.md)
 - [短消息聚合](docs/features/SHORT_MESSAGES.md)、[社交判断](docs/features/SOCIAL_DECISION.md)
 - [目录整理与后续重构计划](docs/plans/2026-10-28-repository-layout.md)

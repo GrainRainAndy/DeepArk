@@ -1,4 +1,5 @@
 """Server-only synthetic media probe. Never emits credentials or HTTP bodies on error."""
+import os
 import base64
 import json
 import pathlib
@@ -8,7 +9,7 @@ import urllib.request
 import urllib.parse
 import zlib
 
-config=json.loads(pathlib.Path('/home/grainrain/astrbot/data/cmd_config.json').read_text(encoding='utf-8-sig'))
+config=json.loads((pathlib.Path(os.environ["ASTRBOT_DATA_DIR"]) / "cmd_config.json").read_text(encoding='utf-8-sig'))
 pid=config['agent_runner']['config']['model']['provider_id']
 provider=next(p for p in config['provider'] if p['id']==pid)
 source=next(s for s in config['provider_sources'] if s['id']==provider['provider_source_id'])

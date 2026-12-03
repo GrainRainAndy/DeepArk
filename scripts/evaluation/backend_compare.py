@@ -1,6 +1,7 @@
 """Bounded, synthetic-only endpoint benchmark. No QQ and no configuration writes."""
+import os
 import concurrent.futures,json,pathlib,sqlite3,time,urllib.request,urllib.parse,sys
-r=pathlib.Path('/home/grainrain/astrbot/data');c=json.loads((r/'cmd_config.json').read_text(encoding='utf-8-sig'))
+r=pathlib.Path(os.environ["ASTRBOT_DATA_DIR"]);c=json.loads((r/'cmd_config.json').read_text(encoding='utf-8-sig'))
 selected=sys.argv[1] if len(sys.argv)>1 else c['agent_runner']['config']['model']['provider_id']
 p=next(x for x in c['provider'] if x['id']==selected)
 s=next(x for x in c['provider_sources'] if x['id']==p['provider_source_id']);base=s['api_base'].rstrip('/')
