@@ -2,10 +2,11 @@
 
 ## 当前生产
 
-截至 2026-12-04 只读核对，AstrBot 与 SnowLuma 运行中。SnowLuma 通过 OneBot 反向 WebSocket 接入 AstrBot，并只读挂载 AstrBot 的共享数据用于媒体。旧 NapCat 容器停用。
+截至 2026-12-04 QQ +1 发布复验，AstrBot 与 SnowLuma 运行中。SnowLuma 通过 OneBot 反向 WebSocket 接入 AstrBot，并只读挂载 AstrBot 的共享数据用于媒体。旧 NapCat 容器停用。
 
-- 生产代码来自 `1371a08`，AstrBot 4.29.3，companion v0.6.0，话题插件 v0.1.0。线上插件文件已与包含该版本的仓库 `main`（`5222bb1`）比对。
+- AstrBot 4.29.3。companion v0.6.0 已更新至发布提交 `4f2de8b`，话题插件 v0.1.0 沿用 `1371a08`。
 - companion 群参与和话题插件均启用。companion 每次检查会话有效配置的 `platform_settings.id_whitelist` 和插件开关。即使 AstrBot 白名单总开关关闭，也需要显式群条目。空列表拒绝所有群。话题文字分类已配置，图片话题识别的 `image_provider_id` 为空。
+- QQ +1 已在一个受授权测试群启用，全天按独立的 180 秒冷却跟发。其他群的 +1 由专用群白名单控制。
 - LivingMemory 管理普通长期记忆。companion 管理本人授权的公开资料及群聊参与节奏。分别见 [群聊参与](features/GROUP_PARTICIPATION.md)、[话题上下文](features/TOPIC_CONTEXT.md)和[分层记忆](features/LAYERED_MEMORY.md)。
 
 具体环境和历史证据见受限运维记录及[发布流水](history/RELEASES.md)。部署了新版本后，发布人更新本节的核对日期、版本和影响实际行为的开关。
