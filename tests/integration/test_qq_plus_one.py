@@ -117,6 +117,21 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
         self.send_group_msg.assert_awaited_once()
         self.assertEqual(self.send_group_msg.await_args.kwargs["message"][0]["data"]["text"], "同一句 ")
 
+    async def test_spaces_between_faces_are_compared_and_sent_unchanged(self):
+        await self.emit("m1", [Face(id=14), Plain(" "), Face(id=14)])
+        with_two_spaces = [Face(id=14), Plain("  "), Face(id=14)]
+        await self.emit("m2", with_two_spaces)
+        self.send_group_msg.assert_not_awaited()
+        await self.emit("m3", with_two_spaces)
+        self.send_group_msg.assert_awaited_once_with(
+            group_id=42, self_id="bot", message=[part.toDict() for part in with_two_spaces],
+        )
+
+    async def test_whitespace_only_without_a_face_does_not_trigger_plus_one(self):
+        for message_id in ("m1", "m2"):
+            await self.emit(message_id, [Plain("  ")])
+        self.send_group_msg.assert_not_awaited()
+
     async def test_other_groups_wake_commands_and_nonrepeatable_messages_break_or_isolate(self):
         self.native["platform_settings"]["id_whitelist"].append("43")
         await self.emit("m1", [Plain("同一句")])

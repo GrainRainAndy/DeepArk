@@ -11,7 +11,7 @@ from astrbot.api import logger, sp
 from astrbot.api.event import filter, AstrMessageEvent, MessageChain
 from astrbot.api.star import Context, Star
 from astrbot.api.provider import ProviderRequest, LLMResponse
-from astrbot.core.message.components import Reply, At, Face, Plain
+from astrbot.core.message.components import At, BaseMessageComponent, ComponentType, Face, Plain, Reply
 
 from .core import Store, safe_text
 from .plus_one import PlusOneTracker
@@ -19,6 +19,16 @@ from . import news, trends, social
 from .batch_bridge import BatchBridge
 from .reply_guard import has_draft_leak
 from . import public_profile, relevance
+
+
+class _OneBotWhitespace(BaseMessageComponent):
+    """Preserve meaningful spacing that the QQ adapter drops from blank Plain segments."""
+
+    type: ComponentType = ComponentType.Plain
+    text: str
+
+    def toDict(self):
+        return {"type": "text", "data": {"text": self.text}}
 
 
 class DeeparkCompanion(Star):
@@ -242,7 +252,7 @@ class DeeparkCompanion(Star):
             if (
                 parts
                 and all(isinstance(part, (Plain, Face)) for part in parts)
-                and all(not isinstance(part, Plain) or part.text.strip() for part in parts)
+                and (text.strip() or any(isinstance(part, Face) for part in parts))
                 and not event.is_at_or_wake_command
                 and not BatchBridge.command(event)
                 and not text.lstrip().startswith("/")
@@ -280,7 +290,9 @@ class DeeparkCompanion(Star):
         event.should_call_llm(True)
         chain = MessageChain(
             chain=[
-                Plain(part.text, convert=False) if isinstance(part, Plain) else Face(id=part.id)
+                _OneBotWhitespace(text=part.text)
+                if isinstance(part, Plain) and not part.text.strip()
+                else part
                 for part in parts
             ],
             use_t2i_=False,
