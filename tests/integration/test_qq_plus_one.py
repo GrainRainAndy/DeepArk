@@ -163,6 +163,24 @@ class PlusOneSDKTests(unittest.IsolatedAsyncioTestCase):
         await self.emit("m4", [Plain("再试一句")], user="u2")
         self.send_group_msg.assert_awaited_once()
 
+    async def test_wildcard_follows_native_group_authorization_changes(self):
+        self.bot.config["qq_plus_one_sessions"] = ["*"]
+        for message_id in ("m1", "m2"):
+            await self.emit(message_id, [Plain("测试")], group="43")
+        self.send_group_msg.assert_not_awaited()
+
+        self.native["platform_settings"]["id_whitelist"].append("43")
+        await self.emit("m3", [Plain("测试")], group="43")
+        self.send_group_msg.assert_not_awaited()
+        await self.emit("m4", [Plain("测试")], group="43")
+        self.send_group_msg.assert_awaited_once()
+
+        self.native["platform_settings"].update(enable_id_white_list=False, id_whitelist=[])
+        with patch("plugins.deepark_companion.main.monotonic", return_value=time.monotonic() + 181):
+            for message_id in ("m5", "m6"):
+                await self.emit(message_id, [Plain("新消息")], group="43")
+        self.send_group_msg.assert_awaited_once()
+
     async def test_other_authorized_groups_stay_disabled_without_a_plus_one_entry(self):
         self.native["platform_settings"]["id_whitelist"].append("43")
         self.bot.config["qq_plus_one_sessions"] = [self.scope]
