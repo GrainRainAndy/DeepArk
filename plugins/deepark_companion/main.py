@@ -328,7 +328,7 @@ class DeeparkCompanion(Star):
             if (command in ('安静', '活跃') and event.is_admin()
                     and event.get_platform_name() == 'aiocqhttp'):
                 group_scope = f"{event.get_platform_id()}:GroupMessage:{event.get_group_id()}"
-                if group_scope != scope and self.plus_one_enabled_for(group_scope):
+                if group_scope != scope:
                     self.store.mute(group_scope, command == '安静')
             yield event.plain_result(reply)
             event.stop_event()
